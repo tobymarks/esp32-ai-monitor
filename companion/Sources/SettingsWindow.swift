@@ -129,6 +129,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var deviceLocationLabel: NSTextField!
     var deviceLocationButton: NSButton!
     var themePopup: NSPopUpButton!
+    var skinButtons: [DisplaySkin: NSButton] = [:]
+    var skinHint: NSTextField!
+    var skinPreviewLayout: String?
     var percentModePopup: NSPopUpButton!
     var orientationPopup: NSPopUpButton!
     var languagePopup: NSPopUpButton!

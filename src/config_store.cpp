@@ -27,6 +27,7 @@ void config_load(AppConfig &cfg) {
         cfg.poll_interval_sec = DEFAULT_POLL_INTERVAL_SEC;
         cfg.orientation       = ORIENTATION_PORTRAIT;
         cfg.theme             = THEME_DARK;
+        cfg.skin              = SKIN_CLASSIC;
         cfg.language          = LANG_DE;
         cfg.brightness_pct    = BRIGHTNESS_DEFAULT_PERCENT;
         Serial.println("[Config] Voreinstellungen (dieses Board speichert nicht)");
@@ -38,6 +39,7 @@ void config_load(AppConfig &cfg) {
     cfg.poll_interval_sec = prefs.getUInt("poll_sec", DEFAULT_POLL_INTERVAL_SEC);
     cfg.orientation       = prefs.getUChar("orient", ORIENTATION_PORTRAIT);
     cfg.theme             = prefs.getUChar("theme", THEME_DARK);
+    cfg.skin              = display_skin_from_storage(prefs.getUChar("skin", SKIN_CLASSIC));
     cfg.language          = prefs.getUChar("lang", LANG_DE);
     cfg.brightness_pct    = prefs.getUChar("bright", BRIGHTNESS_DEFAULT_PERCENT);
     if (cfg.brightness_pct < BRIGHTNESS_MIN_PERCENT) cfg.brightness_pct = BRIGHTNESS_MIN_PERCENT;
@@ -81,4 +83,15 @@ void config_save(const AppConfig &cfg) {
 
     prefs.end();
     Serial.println("[Config] Saved to NVS");
+}
+
+bool config_set_skin(DisplaySkin skin) {
+    if (board_persists_config()) {
+        if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+        const size_t written = prefs.putUChar("skin", skin);
+        prefs.end();
+        if (written != sizeof(uint8_t)) return false;
+    }
+    g_config.skin = skin;
+    return true;
 }

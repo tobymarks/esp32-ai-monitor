@@ -5,11 +5,13 @@ import {
   searchPlaces,
   setBrightness,
   setDeviceLocation,
+  setSkin,
   setTimezone,
   updateProfile,
   type ConnectionSnapshot,
   type DeviceLocation,
   type DisplayLanguage,
+  type DisplaySkin,
   type Orientation,
   type ProviderInfo,
   type Place,
@@ -39,6 +41,48 @@ const BRIGHTNESS_PERSIST_MS = 450;
 const ORIENTATIONS: Orientation[] = ["portrait", "landscape_left", "landscape_right"];
 const THEMES: ThemeSetting[] = ["system", "dark", "light"];
 const LANGUAGES: DisplayLanguage[] = ["de", "en"];
+const SKINS: { id: DisplaySkin; name: string }[] = [
+  { id: "classic", name: "Classic" },
+  { id: "neon-coast", name: "Neon Coast" },
+  { id: "office-98", name: "Office 98" },
+];
+
+function SkinPicker({ connection, t }: { connection: ConnectionSnapshot | null; t: Translate }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const profile = connection?.profile;
+  const info = connection?.state === "connected" ? connection.info : null;
+  const choices = info ? SKINS.filter(({ id }) => info.skins?.includes(id)) : SKINS;
+  const selected = info ? info.skin : profile?.skin;
+  const layout = profile?.displayVariant === "st7701" ? "square"
+    : profile?.orientation.startsWith("landscape") ? "landscape" : "portrait";
+
+  const choose = async (id: DisplaySkin) => {
+    if (!profile || !info || pending || id === selected) return;
+    setPending(true);
+    setError(null);
+    try { await setSkin(profile.mac, id); }
+    catch (e) { setError(String(e)); }
+    finally { setPending(false); }
+  };
+  return (
+    <div className="field-row">
+      <span className="field-label">{t("disp.skin.label")}</span>
+      {choices.length > 0 ? (
+        <div className="skin-options" role="group" aria-label={t("disp.skin.label")} aria-busy={pending}>
+          {choices.map(({ id, name }) => (
+            <button type="button" className="skin-option" key={id} disabled={!info || !profile || pending}
+              aria-pressed={id === selected} onClick={() => choose(id)}>
+              <img src={`/${id}-${layout}.png`} alt="" />
+              <span>{name}</span>
+            </button>
+          ))}
+        </div>
+      ) : <span className="muted">{t("disp.skin.unsupported")}</span>}
+      {error && <span className="error-text" role="alert">{t(error)}</span>}
+    </div>
+  );
+}
 
 export default function Display({ t, locale, connection, settings, providers, plugins, onSettings, onSettingsChanged }: Props) {
   const profile = connection?.profile ?? null;
@@ -236,6 +280,7 @@ export default function Display({ t, locale, connection, settings, providers, pl
       <Standalone connection={connection} plugins={plugins} t={t} />
 
       <h2>{t("disp.step.look")}</h2>
+      <SkinPicker key={`${connection?.state}-${profile?.mac}`} connection={connection} t={t} />
       <div className="field-row">
         <span className="field-label">{t("disp.orient.label")}</span>
         <div className="segmented" role="group" aria-label={t("disp.orient.label")} title={t("disp.orient.tooltip")}>

@@ -25,7 +25,8 @@
 #include "ui_dashboard.h"
 #include "ui_common.h"
 #include "ui_settings.h"
-#include "config.h"
+#include "config_store.h"
+#include "ui_skin_dashboard.h"
 #include "providers.h"
 #include "plugin_scene.h"
 #include "plugin_scene_renderer.h"
@@ -197,6 +198,7 @@ static const char* ag_default_title(uint8_t idx) {
 // Helper: returns true only when all dashboard widgets are live
 // ============================================================
 static inline bool widgets_ready() {
+    if (g_config.skin != SKIN_CLASSIC) return scr_dashboard && lbl_provider && lbl_time;
     bool base = scr_dashboard    != nullptr
              && lbl_provider     != nullptr
              && lbl_time         != nullptr
@@ -334,20 +336,22 @@ static void update_clock_view() {
         lv_obj_add_event_cb(clock_overlay, on_press_start, LV_EVENT_PRESSED, nullptr);
         lv_obj_add_event_cb(clock_overlay, on_tap_release, LV_EVENT_RELEASED, nullptr);
         lv_obj_add_event_cb(clock_overlay, on_long_press, LV_EVENT_LONG_PRESSED, nullptr);
+        const bool custom_skin = g_config.skin != SKIN_CLASSIC;
+        if (custom_skin) ui_skin_style_clock(clock_overlay, false);
         clock_time = lv_label_create(clock_overlay);
         lv_obj_set_width(clock_time, SCREEN_WIDTH);
         lv_obj_set_style_text_align(clock_time, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_set_style_text_color(clock_time, UI_COLOR_TEXT, LV_PART_MAIN);
+        lv_obj_set_style_text_color(clock_time, custom_skin ? ui_skin_text_ink() : UI_COLOR_TEXT, LV_PART_MAIN);
         lv_obj_set_style_text_font(clock_time, clock_font(), LV_PART_MAIN);
         lv_obj_set_style_text_letter_space(clock_time, square_layout ? 4 : 0, LV_PART_MAIN);
-        lv_obj_align(clock_time, LV_ALIGN_CENTER, 0, square_layout ? -30 : -15);
+        lv_obj_align(clock_time, LV_ALIGN_CENTER, 0, custom_skin ? 2 : (square_layout ? -30 : -15));
         clock_date = lv_label_create(clock_overlay);
         lv_obj_set_width(clock_date, SCREEN_WIDTH);
         lv_obj_set_style_text_align(clock_date, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_set_style_text_color(clock_date, UI_COLOR_TEXT_SEC, LV_PART_MAIN);
+        lv_obj_set_style_text_color(clock_date, custom_skin ? ui_skin_text_ink() : UI_COLOR_TEXT_SEC, LV_PART_MAIN);
         lv_obj_set_style_text_font(clock_date, square_layout ? &font_ui_36 : &font_ui_20,
                                    LV_PART_MAIN);
-        lv_obj_align(clock_date, LV_ALIGN_CENTER, 0, square_layout ? 80 : 55);
+        lv_obj_align(clock_date, LV_ALIGN_CENTER, 0, custom_skin && square_layout ? 108 : (square_layout ? 80 : 55));
     }
     char time_buf[6] = "--:--";
     char date_buf[20] = "";
@@ -431,6 +435,8 @@ static void show_standby_overlay() {
     lv_obj_add_event_cb(standby_overlay, on_tap_release, LV_EVENT_RELEASED, nullptr);
     lv_obj_add_event_cb(standby_overlay, on_long_press, LV_EVENT_LONG_PRESSED, nullptr);
 
+    const bool custom_skin = g_config.skin != SKIN_CLASSIC;
+    if (custom_skin) ui_skin_style_clock(standby_overlay, true);
     standby_wifi = lv_label_create(standby_overlay);
     lv_label_set_text(standby_wifi, LV_SYMBOL_DUMMY);
     lv_obj_set_style_text_color(standby_wifi, lv_color_white(), LV_PART_MAIN);
@@ -441,7 +447,7 @@ static void show_standby_overlay() {
     standby_clock = lv_label_create(standby_overlay);
     lv_obj_set_width(standby_clock, SCREEN_WIDTH);
     lv_obj_set_style_text_align(standby_clock, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_color(standby_clock, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_text_color(standby_clock, custom_skin ? ui_skin_text_ink() : lv_color_white(), LV_PART_MAIN);
     lv_obj_set_style_text_font(standby_clock, clock_font(), LV_PART_MAIN);
     lv_obj_set_style_text_letter_space(standby_clock, square_layout ? 4 : 2, LV_PART_MAIN);
     lv_label_set_long_mode(standby_clock, LV_LABEL_LONG_CLIP);
@@ -523,30 +529,6 @@ static void pace_tick_set(PaceTick &t, float pos) {
 
 static void pace_tick_hide(PaceTick &t) {
     if (t.obj != nullptr) lv_obj_add_flag(t.obj, LV_OBJ_FLAG_HIDDEN);
-}
-
-// Anteil des Zeitfensters, der schon vergangen ist (0..1); -1 = unbekannt.
-static float window_elapsed(time_t reset_epoch, uint32_t window_minutes) {
-    if (reset_epoch <= 0 || window_minutes == 0) return -1.0f;
-    const time_t now = time(nullptr);
-    if (now <= CLOCK_VALID_EPOCH) return -1.0f;
-    const float window_s = (float)window_minutes * 60.0f;
-    float left = (float)(reset_epoch - now);
-    if (left < 0.0f) left = 0.0f;
-    // Reset liegt weiter weg als das Fenster lang ist: lieber keine Marke.
-    if (left > window_s) return -1.0f;
-    return 1.0f - left / window_s;
-}
-
-// Zeigt der Host verbleibende Prozent, laeuft die Skala rueckwaerts: die
-// Marke steht dann beim Rest der Zeit, und der Verbrauch ist 1 - Anzeige.
-static float pace_position(float elapsed, bool shows_remaining) {
-    if (elapsed < 0.0f) return -1.0f;
-    return shows_remaining ? 1.0f - elapsed : elapsed;
-}
-
-static float used_fraction(float shown, bool shows_remaining) {
-    return shows_remaining ? 1.0f - shown : shown;
 }
 
 static lv_color_t square_usage_color(uint8_t provider, float shown, bool shows_remaining) {
@@ -1219,73 +1201,7 @@ static void layout_header_center(const MonitorState &state) {
     }
 }
 
-// ============================================================
-// Create dashboard screen (call once)
-// ============================================================
-void ui_dashboard_create() {
-    ui_styles_init();
-
-    if (scr_dashboard != nullptr) {
-        return;
-    }
-
-    int16_t sw = SCREEN_WIDTH;
-    int16_t sh = SCREEN_HEIGHT;
-
-    // Landscape = wider than tall (320x240); square = 480x480 (S3-Board)
-    landscape_layout = (sw > sh);
-    square_layout = (sw == sh);
-
-    scr_dashboard = lv_obj_create(nullptr);
-    lv_obj_set_style_bg_color(scr_dashboard, UI_COLOR_BG, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(scr_dashboard, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_clear_flag(scr_dashboard, LV_OBJ_FLAG_SCROLLABLE);
-
-    // ---- Header: 36 px auf den CYDs, 52 px auf dem quadratischen Panel ----
-    const int16_t header_h = square_layout ? 52 : 36;
-    const lv_font_t *icon_font = square_layout ? &font_ui_20 : &font_ui_14;
-    header_h_px         = header_h;
-    header_side_reserve = square_layout ? 80 : 52;
-    status_icon_y       = square_layout ? (header_h - lv_font_get_line_height(icon_font)) / 2 : 11;
-    status_dot_x        = square_layout ? 42 : 30;
-    pill_font           = square_layout ? &font_ui_14 : &font_ui_12;
-
-    lv_obj_t *header = lv_obj_create(scr_dashboard);
-    lv_obj_set_size(header, sw, header_h);
-    lv_obj_set_pos(header, 0, 0);
-    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(header, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(header, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-
-    // WiFi + connection status icons (top-left, same style as clock)
-    lbl_wifi_status = lv_label_create(header);
-    lv_label_set_text(lbl_wifi_status, LV_SYMBOL_DUMMY);
-    lv_obj_set_style_text_color(lbl_wifi_status, UI_COLOR_TEXT_SEC, LV_PART_MAIN);
-    lv_obj_set_style_text_font(lbl_wifi_status, icon_font, LV_PART_MAIN);
-    lv_obj_set_pos(lbl_wifi_status, 8, status_icon_y);
-
-    lbl_status_dot = lv_label_create(header);
-    lv_label_set_text(lbl_status_dot, LV_SYMBOL_DUMMY);
-    lv_obj_set_style_text_color(lbl_status_dot, UI_COLOR_TEXT_DIM, LV_PART_MAIN);
-    lv_obj_set_style_text_font(lbl_status_dot, icon_font, LV_PART_MAIN);
-    lv_obj_set_pos(lbl_status_dot, 8, status_icon_y);
-
-    lbl_provider = lv_label_create(header);
-    lv_label_set_text(lbl_provider, "CLAUDE");
-    lv_obj_set_style_text_color(lbl_provider, UI_COLOR_TEXT, LV_PART_MAIN);
-    lv_obj_set_style_text_font(lbl_provider, &font_ui_20, LV_PART_MAIN);
-    lv_obj_align(lbl_provider, LV_ALIGN_TOP_MID, 0, 8);   // Position setzt layout_header_center()
-
-    pill_credits       = create_header_pill(header, UI_COLOR_SUCCESS);
-    pill_reset_credits = create_header_pill(header, UI_COLOR_TEXT_SEC);
-
-    lbl_time = lv_label_create(header);
-    lv_label_set_text(lbl_time, "--:--");
-    lv_obj_set_style_text_color(lbl_time, UI_COLOR_TEXT_SEC, LV_PART_MAIN);
-    lv_obj_set_style_text_font(lbl_time, icon_font, LV_PART_MAIN);
-    lv_obj_align(lbl_time, LV_ALIGN_TOP_RIGHT, square_layout ? -12 : -8, status_icon_y);
-
+static void create_classic_limits(int16_t sw, int16_t sh, int16_t header_h) {
     // ---- Divider under header ----
     ui_create_divider(scr_dashboard, header_h);
     divider_middle = nullptr;
@@ -1427,6 +1343,82 @@ void ui_dashboard_create() {
 
     // Default screen mode is Session + Weekly.
     set_antigravity_widgets_visible(false);
+}
+
+// ============================================================
+// Create dashboard screen (call once)
+// ============================================================
+void ui_dashboard_create() {
+    ui_styles_init();
+
+    if (scr_dashboard != nullptr) {
+        return;
+    }
+
+    int16_t sw = SCREEN_WIDTH;
+    int16_t sh = SCREEN_HEIGHT;
+
+    // Landscape = wider than tall (320x240); square = 480x480 (S3-Board)
+    landscape_layout = (sw > sh);
+    square_layout = (sw == sh);
+
+    scr_dashboard = lv_obj_create(nullptr);
+    lv_obj_set_style_bg_color(scr_dashboard, UI_COLOR_BG, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(scr_dashboard, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(scr_dashboard, LV_OBJ_FLAG_SCROLLABLE);
+
+    const bool custom_skin = g_config.skin != SKIN_CLASSIC;
+    if (custom_skin) ui_skin_create_backdrop(scr_dashboard);
+    const lv_color_t header_text = custom_skin ? ui_skin_header_ink() : UI_COLOR_TEXT;
+    const lv_color_t header_detail = custom_skin ? ui_skin_header_ink() : UI_COLOR_TEXT_SEC;
+
+    // ---- Header: 36 px auf den CYDs, 52 px auf dem quadratischen Panel ----
+    const int16_t header_h = square_layout ? 52 : 36;
+    const lv_font_t *icon_font = square_layout ? &font_ui_20 : &font_ui_14;
+    header_h_px         = header_h;
+    header_side_reserve = square_layout ? 80 : 52;
+    status_icon_y       = square_layout ? (header_h - lv_font_get_line_height(icon_font)) / 2 : 11;
+    status_dot_x        = square_layout ? 42 : 30;
+    pill_font           = square_layout ? &font_ui_14 : &font_ui_12;
+
+    lv_obj_t *header = lv_obj_create(scr_dashboard);
+    lv_obj_set_size(header, sw, header_h);
+    lv_obj_set_pos(header, 0, 0);
+    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(header, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(header, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
+
+    // WiFi + connection status icons (top-left, same style as clock)
+    lbl_wifi_status = lv_label_create(header);
+    lv_label_set_text(lbl_wifi_status, LV_SYMBOL_DUMMY);
+    lv_obj_set_style_text_color(lbl_wifi_status, header_detail, LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl_wifi_status, icon_font, LV_PART_MAIN);
+    lv_obj_set_pos(lbl_wifi_status, 8, status_icon_y);
+
+    lbl_status_dot = lv_label_create(header);
+    lv_label_set_text(lbl_status_dot, LV_SYMBOL_DUMMY);
+    lv_obj_set_style_text_color(lbl_status_dot, UI_COLOR_TEXT_DIM, LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl_status_dot, icon_font, LV_PART_MAIN);
+    lv_obj_set_pos(lbl_status_dot, 8, status_icon_y);
+
+    lbl_provider = lv_label_create(header);
+    lv_label_set_text(lbl_provider, "CLAUDE");
+    lv_obj_set_style_text_color(lbl_provider, header_text, LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl_provider, &font_ui_20, LV_PART_MAIN);
+    lv_obj_align(lbl_provider, LV_ALIGN_TOP_MID, 0, 8);   // Position setzt layout_header_center()
+
+    pill_credits       = create_header_pill(header, custom_skin ? header_text : UI_COLOR_SUCCESS);
+    pill_reset_credits = create_header_pill(header, header_detail);
+
+    lbl_time = lv_label_create(header);
+    lv_label_set_text(lbl_time, "--:--");
+    lv_obj_set_style_text_color(lbl_time, header_detail, LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl_time, icon_font, LV_PART_MAIN);
+    lv_obj_align(lbl_time, LV_ALIGN_TOP_RIGHT, square_layout ? -12 : -8, status_icon_y);
+
+    if (custom_skin) ui_skin_create_limits(scr_dashboard);
+    else create_classic_limits(sw, sh, header_h);
 
     // ---- Full-screen overlay for touch events ----
     long_press_overlay = lv_obj_create(scr_dashboard);
@@ -1518,68 +1510,6 @@ static void set_info_value(lv_obj_t *lbl, const char *text, lv_color_t color) {
     lv_label_set_text(lbl, text);
 }
 
-// Kachel "Prognose": haelt das Kontingent beim bisherigen Tempo bis zum
-// Reset, und wenn nicht, wann ist es leer? Hochgerechnet aus Verbrauch und
-// vergangener Zeit, wie die Tempo-Marke am Ring.
-static void update_forecast_tile(uint8_t t, float used, float elapsed,
-                                 uint32_t window_minutes) {
-    char val[24];
-    char cap[40];
-    lv_color_t color = UI_COLOR_TEXT;
-    if (used >= 1.0f) {
-        snprintf(val, sizeof(val), "%s", L(STR_EMPTY));
-        snprintf(cap, sizeof(cap), "%s", L(STR_LIMIT_REACHED));
-        color = UI_COLOR_BAR_ORANGE;
-    } else if (elapsed < 0.0f) {
-        snprintf(val, sizeof(val), "--");
-        cap[0] = '\0';
-    } else if (used <= elapsed) {
-        snprintf(val, sizeof(val), "%s", L(STR_LASTS));
-        snprintf(cap, sizeof(cap), "%s", L(STR_UNTIL_RESET));
-        color = UI_COLOR_SUCCESS;
-    } else if (elapsed < 0.02f) {
-        // Erste Minuten des Fensters: die Hochrechnung schwankt zu stark
-        snprintf(val, sizeof(val), "--");
-        snprintf(cap, sizeof(cap), "%s", L(STR_TOO_EARLY));
-    } else {
-        const float window_s = (float)window_minutes * 60.0f;
-        const float to_empty_s = (1.0f - used) * elapsed / used * window_s;
-        const time_t empty_at = time(nullptr) + (time_t)to_empty_s;
-        format_reset_compact(empty_at, val, sizeof(val));
-        char when[20];
-        format_reset_short(empty_at, when, sizeof(when));
-        snprintf(cap, sizeof(cap), L(STR_EMPTY_AT), when);
-        color = UI_COLOR_BAR_ORANGE;
-    }
-    set_info_value(hero.info_value[t], val, color);
-    lv_label_set_text(hero.info_caption[t], cap);
-}
-
-// Kachel "Tagesbudget": wie viel vom Rest pro Tag verbraucht werden darf,
-// damit er bis zum Reset reicht. Unter einem Tag der ganze Rest.
-static void update_budget_tile(uint8_t t, float used, time_t reset_epoch) {
-    char val[16];
-    char cap[40];
-    const time_t now = time(nullptr);
-    if (reset_epoch <= 0 || now <= CLOCK_VALID_EPOCH) {
-        snprintf(val, sizeof(val), "--");
-        cap[0] = '\0';
-    } else {
-        float left = 1.0f - used;
-        if (left < 0.0f) left = 0.0f;
-        const float days = (float)(reset_epoch - now) / 86400.0f;
-        if (days >= 1.0f) {
-            snprintf(val, sizeof(val), "%d%%", (int)(left / days * 100.0f + 0.5f));
-            snprintf(cap, sizeof(cap), "%s", L(STR_PER_DAY));
-        } else {
-            snprintf(val, sizeof(val), "%d%%", (int)(left * 100.0f + 0.5f));
-            snprintf(cap, sizeof(cap), "%s", L(STR_LEFT_UNTIL_RESET));
-        }
-    }
-    set_info_value(hero.info_value[t], val, UI_COLOR_TEXT);
-    lv_label_set_text(hero.info_caption[t], cap);
-}
-
 static const char *row_title(const MonitorState &state, uint8_t i) {
     return L_row_title(state.usage.row_title[i][0] != '\0'
         ? state.usage.row_title[i]
@@ -1634,9 +1564,13 @@ static void update_square_hero(const MonitorState &state) {
     if (info_tiles) {
         const float used = used_fraction(u.row_utilization[h], rem);
         lv_label_set_text(hero.tile_title[0], L(STR_FORECAST));
-        update_forecast_tile(0, used, elapsed, u.row_window_minutes[h]);
+        const auto forecast = usage_forecast(used, elapsed, u.row_window_minutes[h]);
+        set_info_value(hero.info_value[0], forecast.value, forecast.color);
+        lv_label_set_text(hero.info_caption[0], forecast.caption);
         lv_label_set_text(hero.tile_title[1], L(STR_DAILY_BUDGET));
-        update_budget_tile(1, used, u.row_reset_epoch[h]);
+        const auto budget = usage_daily_budget(used, u.row_reset_epoch[h]);
+        set_info_value(hero.info_value[1], budget.value, budget.color);
+        lv_label_set_text(hero.info_caption[1], budget.caption);
         return;
     }
 
@@ -1658,99 +1592,7 @@ static void update_square_hero(const MonitorState &state) {
     }
 }
 
-// ============================================================
-// Update dashboard with fresh MonitorState
-// ============================================================
-void ui_dashboard_update(const MonitorState &state) {
-    if (!widgets_ready()) return;
-
-    memcpy(&last_state, &state, sizeof(MonitorState));
-    state_stored = true;
-
-    if (standalone_active() || serial_is_plugin_view()) {
-        if (clock_overlay) {
-            lv_obj_delete(clock_overlay);
-            clock_overlay = clock_time = clock_date = nullptr;
-        }
-        if (splash_overlay) {
-            lv_obj_delete(splash_overlay);
-            splash_overlay = splash_spinner = nullptr;
-        }
-        hide_standby_overlay();
-        update_plugin_view(standalone_active());
-        return;
-    }
-    if (plugin_overlay) {
-        lv_obj_delete(plugin_overlay);
-        plugin_overlay = nullptr;
-        plugin_offline_status = nullptr;
-        plugin_rendered_view = 0xFF;
-    }
-
-    if (serial_is_clock_view()) {
-        if (splash_overlay != nullptr) {
-            lv_obj_delete(splash_overlay);
-            splash_overlay = nullptr;
-            splash_spinner = nullptr;
-        }
-        hide_standby_overlay();
-        update_clock_view();
-        return;
-    }
-    if (clock_overlay != nullptr) {
-        lv_obj_delete(clock_overlay);
-        clock_overlay = clock_time = clock_date = nullptr;
-    }
-
-    const bool has_recent_data = serial_has_recent_data();
-    const bool clock_is_set = time(nullptr) > CLOCK_VALID_EPOCH;
-    // Ein echtes Notice-Frame bleibt sichtbar, solange der Host weiter sendet.
-    // Der synthetische Ladehinweis aus der gespeicherten Fensterkonfiguration
-    // darf die Standby-Uhr nach einem Start ohne Companion nicht blockieren.
-    // Ohne Uhrzeit und ohne je empfangene Daten bleibt der Warte-Splash stehen.
-    const bool should_show_standby = !has_recent_data
-                                  && !serial_has_recent_host_frame()
-                                  && (clock_is_set || state.usage.valid);
-
-    // Hide splash overlay once we receive the first valid data — oder einen
-    // Hinweis. Sonst bliebe der Splash haengen, wenn der beim Start gewaehlte
-    // Provider gar keine Daten liefert.
-    if (!first_data_received && (state.usage.valid || state.usage.notice_only)
-        && splash_overlay != nullptr) {
-        first_data_received = true;
-        lv_obj_delete(splash_overlay);
-        splash_overlay = nullptr;
-        splash_spinner = nullptr;
-        Serial.println("[UI] Splash dismissed — first data received");
-    }
-
-    if (should_show_standby) {
-        show_standby_overlay();
-    } else {
-        hide_standby_overlay();
-    }
-
-    // ---- Provider name ----
-    // v2.9.0+: Label kommt direkt aus dem Mac-Envelope (state.provider_label,
-    // uppercase, z. B. "CLAUDE" oder "CHATGPT"). Fallback auf "CLAUDE" bei leerem
-    // String (alter App-Version).
-    // v2.18.0: zusammen mit den Credit-Kennzeichen als Gruppe zentriert.
-    layout_header_center(state);
-
-    // ---- Clock (system time set via settimeofday + timezone offset from Mac) ----
-    if (lbl_time != nullptr) {
-        time_t now = time(nullptr);
-        if (now > CLOCK_VALID_EPOCH) {  // system clock has been set (post-2023)
-            struct tm local;
-            localtime_r(&now, &local);
-            char tbuf[6];
-            strftime(tbuf, sizeof(tbuf), "%H:%M", &local);
-            lv_label_set_text(lbl_time, tbuf);
-        } else {
-            lv_label_set_text(lbl_time, serial_get_display_time());
-        }
-    }
-
+static void update_classic_limits(const MonitorState &state) {
     // A lone limit uses the centered ring — originally ChatGPT's weekly
     // window, since FW 2.17.0 any provider with exactly one row (e.g. Copilot
     // premium requests, Cursor legacy request plans). ChatGPT keeps the ring
@@ -1951,10 +1793,108 @@ void ui_dashboard_update(const MonitorState &state) {
             pace_tick_hide(weekly_tick);
         }
     }
+}
+
+// ============================================================
+// Update dashboard with fresh MonitorState
+// ============================================================
+void ui_dashboard_update(const MonitorState &state) {
+    if (!widgets_ready()) return;
+
+    memcpy(&last_state, &state, sizeof(MonitorState));
+    state_stored = true;
+
+    if (standalone_active() || serial_is_plugin_view()) {
+        if (clock_overlay) {
+            lv_obj_delete(clock_overlay);
+            clock_overlay = clock_time = clock_date = nullptr;
+        }
+        if (splash_overlay) {
+            lv_obj_delete(splash_overlay);
+            splash_overlay = splash_spinner = nullptr;
+        }
+        hide_standby_overlay();
+        update_plugin_view(standalone_active());
+        return;
+    }
+    if (plugin_overlay) {
+        lv_obj_delete(plugin_overlay);
+        plugin_overlay = nullptr;
+        plugin_offline_status = nullptr;
+        plugin_rendered_view = 0xFF;
+    }
+
+    if (serial_is_clock_view()) {
+        if (splash_overlay != nullptr) {
+            lv_obj_delete(splash_overlay);
+            splash_overlay = nullptr;
+            splash_spinner = nullptr;
+        }
+        hide_standby_overlay();
+        update_clock_view();
+        return;
+    }
+    if (clock_overlay != nullptr) {
+        lv_obj_delete(clock_overlay);
+        clock_overlay = clock_time = clock_date = nullptr;
+    }
+
+    const bool has_recent_data = serial_has_recent_data();
+    const bool clock_is_set = time(nullptr) > CLOCK_VALID_EPOCH;
+    // Ein echtes Notice-Frame bleibt sichtbar, solange der Host weiter sendet.
+    // Der synthetische Ladehinweis aus der gespeicherten Fensterkonfiguration
+    // darf die Standby-Uhr nach einem Start ohne Companion nicht blockieren.
+    // Ohne Uhrzeit und ohne je empfangene Daten bleibt der Warte-Splash stehen.
+    const bool should_show_standby = !has_recent_data
+                                  && !serial_has_recent_host_frame()
+                                  && (clock_is_set || state.usage.valid);
+
+    // Hide splash overlay once we receive the first valid data — oder einen
+    // Hinweis. Sonst bliebe der Splash haengen, wenn der beim Start gewaehlte
+    // Provider gar keine Daten liefert.
+    if (!first_data_received && (state.usage.valid || state.usage.notice_only)
+        && splash_overlay != nullptr) {
+        first_data_received = true;
+        lv_obj_delete(splash_overlay);
+        splash_overlay = nullptr;
+        splash_spinner = nullptr;
+        Serial.println("[UI] Splash dismissed — first data received");
+    }
+
+    if (should_show_standby) {
+        show_standby_overlay();
+    } else {
+        hide_standby_overlay();
+    }
+
+    // ---- Provider name ----
+    // v2.9.0+: Label kommt direkt aus dem Mac-Envelope (state.provider_label,
+    // uppercase, z. B. "CLAUDE" oder "CHATGPT"). Fallback auf "CLAUDE" bei leerem
+    // String (alter App-Version).
+    // v2.18.0: zusammen mit den Credit-Kennzeichen als Gruppe zentriert.
+    layout_header_center(state);
+
+    // ---- Clock (system time set via settimeofday + timezone offset from Mac) ----
+    if (lbl_time != nullptr) {
+        time_t now = time(nullptr);
+        if (now > CLOCK_VALID_EPOCH) {  // system clock has been set (post-2023)
+            struct tm local;
+            localtime_r(&now, &local);
+            char tbuf[6];
+            strftime(tbuf, sizeof(tbuf), "%H:%M", &local);
+            lv_label_set_text(lbl_time, tbuf);
+        } else {
+            lv_label_set_text(lbl_time, serial_get_display_time());
+        }
+    }
+
+    const bool custom_skin = g_config.skin != SKIN_CLASSIC;
+    if (custom_skin) ui_skin_update_limits(state);
+    else update_classic_limits(state);
 
     // ---- Header: WiFi + connection status icons ----
     if (wifi_time_is_connected()) {
-        lv_obj_set_style_text_color(lbl_wifi_status, UI_COLOR_TEXT_SEC, LV_PART_MAIN);
+        lv_obj_set_style_text_color(lbl_wifi_status, custom_skin ? ui_skin_header_ink() : UI_COLOR_TEXT_SEC, LV_PART_MAIN);
         lv_label_set_text(lbl_wifi_status, LV_SYMBOL_WIFI);
         lv_obj_set_pos(lbl_status_dot, status_dot_x, status_icon_y);
     } else {
@@ -1963,14 +1903,14 @@ void ui_dashboard_update(const MonitorState &state) {
     }
 
     if (state.is_fetching) {
-        lv_obj_set_style_text_color(lbl_status_dot, UI_COLOR_FETCHING, LV_PART_MAIN);
+        lv_obj_set_style_text_color(lbl_status_dot, custom_skin ? lv_color_hex(0xFFD680) : UI_COLOR_FETCHING, LV_PART_MAIN);
         lv_label_set_text(lbl_status_dot, LV_SYMBOL_REFRESH);
     } else if (has_recent_data && state.usage.valid) {
-        lv_obj_set_style_text_color(lbl_status_dot, UI_COLOR_SUCCESS, LV_PART_MAIN);
+        lv_obj_set_style_text_color(lbl_status_dot, custom_skin ? lv_color_hex(0xA1ECC2) : UI_COLOR_SUCCESS, LV_PART_MAIN);
         lv_label_set_text(lbl_status_dot, LV_SYMBOL_OK);
     } else if (!has_recent_data && state.usage.valid) {
         // Data exists but is stale (> 5 min) — orange
-        lv_obj_set_style_text_color(lbl_status_dot, UI_COLOR_BAR_ORANGE, LV_PART_MAIN);
+        lv_obj_set_style_text_color(lbl_status_dot, custom_skin ? lv_color_hex(0xFFBD78) : UI_COLOR_BAR_ORANGE, LV_PART_MAIN);
         lv_label_set_text(lbl_status_dot, LV_SYMBOL_OK);
     } else {
         lv_obj_set_style_text_color(lbl_status_dot, UI_COLOR_TEXT_DIM, LV_PART_MAIN);

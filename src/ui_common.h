@@ -61,6 +61,20 @@ void format_reset_short(time_t reset_epoch, char *buf, size_t len);
 // (EN fallback: "4d 13h" / "1h 46m" / "46m" / "< 1m")
 void format_reset_compact(time_t reset_epoch, char *buf, size_t len);
 
+// All dashboard styles use the same time-window, forecast and budget calculations.
+float window_elapsed(time_t reset_epoch, uint32_t window_minutes);
+float used_fraction(float shown, bool shows_remaining);
+float pace_position(float elapsed, bool shows_remaining);
+
+struct UsageSummary {
+    char value[24];
+    char caption[40];
+    lv_color_t color;
+};
+
+UsageSummary usage_forecast(float used, float elapsed, uint32_t window_minutes);
+UsageSummary usage_daily_budget(float used, time_t reset_epoch);
+
 // Return usage-indicator color for a provider (fixed brand color)
 lv_color_t ui_bar_color(uint8_t provider);
 

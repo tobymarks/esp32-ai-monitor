@@ -14,6 +14,17 @@ AI providers -> CodexBar CLI -> AI Monitor app (macOS / Windows) -> USB serial -
 
 The Mac app can also flash firmware, check GitHub Releases for app and firmware updates, and remember per-device display settings.
 
+### Display skins
+
+Open **Display** in the Mac or Windows companion and select **Classic**,
+**Neon Coast**, or **Office 98**. The connected monitor immediately redraws
+its provider dashboards, clock and standby screen and remembers the selection
+after a restart. Each monitor has its own skin and light/dark setting. Display
+plugins supply their own artwork. The skin picker is available from firmware
+2.25.0 with Mac app 1.34.0 or Windows app 1.6.0. If the picker is disabled,
+open **Updates** and install the display firmware over USB. A USB firmware
+installation resets device settings and saved Wi-Fi credentials.
+
 ### Intelligent window switching
 
 The Mac and Windows companions offer a third window mode, Intelligent. A

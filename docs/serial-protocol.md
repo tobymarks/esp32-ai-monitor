@@ -152,6 +152,8 @@ Antwort auf `get_info` `(serial_receiver.cpp:353-389)`.
 | `display` | String | `"ili9341"`, `"st7789"` oder `"unknown"`. Seit 2.10.1 | 374, `(config.h:19-25)` |
 | `orientation` | String | `"portrait"`, `"landscape_left"`, `"landscape_right"` | 354-360 |
 | `theme` | String | `"light"` oder `"dark"` | 361 |
+| `skin` | String | ID des aktiven Skins | `serial_receiver.cpp` |
+| `skins` | String-Array | Auf dem Gerät verfügbare Skin-IDs. Fehlt bei älterer Firmware. | `serial_receiver.cpp` |
 | `language` | String | `"de"` oder `"en"` | 362 |
 | `brightness` | Int | 5..100 | 376, `(config.h:170-171)` |
 | `serialTransport` | String | `"AIM1"` | 377, `(serial_receiver.cpp:38)` |
@@ -300,6 +302,21 @@ Antwort: `info` (4.1). Gesendet beim Verbindungsaufbau `(main.swift:1821)`.
 | `value` | String | ja | `"dark"`, `"light"` `(serial_receiver.cpp:312-315)` |
 
 Das Gerät speichert den Wert in NVS, wendet das Theme an und baut das Dashboard im nächsten Hauptschleifendurchlauf neu `(serial_receiver.cpp:320-325)`, `(main.cpp:346-349)`. Der Host löst den Wert `system` selbst auf: Er ermittelt das aktuelle System-Erscheinungsbild und sendet `dark` oder `light` `(main.swift:2465-2472)`. Bei Wechsel des System-Erscheinungsbilds sendet der Host erneut `(main.swift:3132-3136)`. Antwort: `ok`.
+
+#### `set_skin`
+
+```json
+{"cmd":"set_skin","value":"neon-coast"}
+```
+
+Der Host sendet nur IDs aus der beim Verbindungsaufbau empfangenen Liste
+`skins`. Die Firmware liefert `classic`, `neon-coast` und `office-98` mit.
+Sie speichert den gewählten Skin in NVS und baut die Anzeige aus dem letzten
+Datenstand neu auf. Die Bestätigung enthält die aktive ID, etwa
+`{"type":"ok","cmd":"set_skin","value":"neon-coast"}`. Erneutes Setzen
+derselben ID bestätigt den Wert ohne erneuten Schreibzugriff. Bei einer
+unbekannten ID antwortet das Gerät mit `error` und behält die Auswahl.
+Bei einem Gerät ohne gespeicherte Skin-ID gilt `classic`.
 
 #### `set_language`
 

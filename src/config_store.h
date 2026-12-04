@@ -12,6 +12,9 @@ void config_load(AppConfig &cfg);
 // Save config to NVS
 void config_save(const AppConfig &cfg);
 
+// Persist only the skin (other display settings may still be previews).
+bool config_set_skin(DisplaySkin skin);
+
 // Backlight control — implemented in main.cpp (LEDC PWM)
 void backlight_apply_percent(uint8_t pct);
 

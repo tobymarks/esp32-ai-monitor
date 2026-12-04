@@ -88,6 +88,8 @@ pub struct DeviceProfile {
     pub friendly_name: String,
     #[serde(default)]
     pub theme: ThemeSetting,
+    #[serde(default = "classic_skin")]
+    pub skin: String,
     #[serde(default)]
     pub orientation: Orientation,
     #[serde(default)]
@@ -110,12 +112,17 @@ fn default_brightness() -> i64 {
     DEFAULT_BRIGHTNESS
 }
 
+fn classic_skin() -> String {
+    "classic".into()
+}
+
 impl DeviceProfile {
     pub fn new(mac: &str, friendly_name: &str) -> Self {
         Self {
             mac: mac.to_string(),
             friendly_name: friendly_name.to_string(),
             theme: ThemeSetting::System,
+            skin: classic_skin(),
             orientation: Orientation::Portrait,
             language: Language::De,
             brightness: DEFAULT_BRIGHTNESS,
@@ -259,6 +266,9 @@ impl DeviceRegistry {
         let name = generate_auto_name(&existing_names, seed_from_time(now));
         let template = self.current_profile().cloned();
         let mut fresh = DeviceProfile::new(&mac, &name);
+        if let Some(skin) = info.skin.as_ref().filter(|id| info.skins.contains(id)) {
+            fresh.skin.clone_from(skin);
+        }
         if let Some(t) = &template {
             fresh.theme = t.theme;
             fresh.orientation = t.orientation;
@@ -416,6 +426,8 @@ mod tests {
             panel_id: None,
             orientation: None,
             theme: None,
+            skin: None,
+            skins: Vec::new(),
             language: None,
             brightness,
             serial_transport: None,
@@ -526,6 +538,26 @@ mod tests {
         assert!(DeviceRegistry::from_json(old).unwrap().profile("aa:bb").unwrap().location.is_none());
         assert!(!Location { name: String::new(), latitude: 91.0, longitude: 0.0 }.is_valid());
         assert_eq!(Location { name: "Łódź / Zürich".into(), ..place }.display_name(), "Lodz / Zürich");
+    }
+
+    #[test]
+    fn skin_is_restored_per_device_and_defaults_for_older_profiles() {
+        let old = r#"{"devices":{"first":{"mac":"first","friendlyName":"First"}}}"#;
+        let mut registry = DeviceRegistry::from_json(old).unwrap();
+        let mut device = DeviceInfo::from_value(&serde_json::json!({
+            "type": "info", "version": "2.0", "mac": "first",
+            "skin": "neon-coast", "skins": ["classic", "neon-coast", "office-98"]
+        })).unwrap();
+        assert_eq!(registry.resolve(&device, now()).0.skin, "classic");
+        device.mac = "second".into();
+        assert_eq!(registry.resolve(&device, now()).0.skin, "neon-coast");
+        registry.profile_mut("second").unwrap().skin = "office-98".into();
+        let mut restored = DeviceRegistry::from_json(&registry.to_json()).unwrap();
+        let legacy = info("second", "2.1", None, None);
+        assert!(legacy.skins.is_empty());
+        assert_eq!(restored.resolve(&legacy, now()).0.skin, "office-98");
+        assert_eq!(restored.resolve(&device, now()).0.skin, "office-98");
+        assert_eq!(restored.profile("first").unwrap().skin, "classic");
     }
 
     #[test]

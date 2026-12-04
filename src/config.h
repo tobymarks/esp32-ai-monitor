@@ -2,13 +2,14 @@
 #define CONFIG_H
 
 #include <stdint.h>
+#include "display_skin.h"
 
 // ============================================================
 // ESP32-2432S028R (CYD 2.8") Pin Configuration
 // ============================================================
 
 // App version
-#define APP_VERSION "2.24.0"
+#define APP_VERSION "2.25.0"
 #define APP_NAME    "AI Usage Monitor"
 
 // Display-Controller-ID (aus Build-Flags abgeleitet, Compile-Zeit).
@@ -191,6 +192,7 @@ struct AppConfig {
     uint8_t  theme;                   // THEME_DARK(0) or THEME_LIGHT(1)
     uint8_t  language;                // LANG_DE(0) or LANG_EN(1)
     uint8_t  brightness_pct;          // 5..100
+    DisplaySkin skin;
 };
 
 // ============================================================

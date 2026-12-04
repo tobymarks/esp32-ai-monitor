@@ -399,6 +399,24 @@ static void handle_set_theme(JsonDocument &doc) {
     Serial.printf("{\"type\":\"ok\",\"cmd\":\"set_theme\",\"value\":\"%s\"}\n", val);
 }
 
+static void handle_set_skin(JsonDocument &doc) {
+    DisplaySkin skin;
+    if (!display_skin_parse(doc["value"].as<const char *>(), skin)) {
+        Serial.println("{\"type\":\"error\",\"cmd\":\"set_skin\",\"message\":\"unsupported skin\"}");
+        return;
+    }
+    if (g_config.skin != skin) {
+        if (!config_set_skin(skin)) {
+            Serial.println("{\"type\":\"error\",\"cmd\":\"set_skin\",\"message\":\"could not save skin\"}");
+            return;
+        }
+        ui_apply_theme(g_config.theme);
+        serial_request_ui_rebuild();
+    }
+    Serial.printf("{\"type\":\"ok\",\"cmd\":\"set_skin\",\"value\":\"%s\"}\n",
+                  DISPLAY_SKIN_IDS[skin]);
+}
+
 // --- set_language ---
 static void handle_set_language(JsonDocument &doc) {
     const char *val = doc["value"];
@@ -447,15 +465,21 @@ static void handle_get_info() {
     // Seit v2.10.1.
     // `panel` ist der beim Start aus dem Panel gelesene Controller, `panelId`
     // die Rohwerte dazu. Seit v2.23.0.
+    JsonDocument skins;
+    JsonArray supported = skins.to<JsonArray>();
+    for (const char *id : DISPLAY_SKIN_IDS) supported.add(id);
+    String skin_list;
+    serializeJson(skins, skin_list);
     Serial.printf("{\"type\":\"info\",\"version\":\"%s\",\"mac\":\"%s\","
                   "\"display\":\"%s\",\"panel\":\"%s\",\"panelId\":\"%s\","
                   "\"orientation\":\"%s\","
+                  "\"skin\":\"%s\",\"skins\":%s,"
                   "\"theme\":\"%s\",\"language\":\"%s\",\"brightness\":%u,"
                   "\"serialTransport\":\"%s\",\"maxFrameBytes\":%u,\"sceneProtocol\":2,\"standaloneProtocol\":1,"
                   "\"wifiConfigured\":%s,\"wifiConnected\":%s,\"timeSynced\":%s,"
                   "\"uptime\":%lu,\"heap\":%u,\"frameGlitches\":%lu}\n",
                   APP_VERSION, mac_str, DISPLAY_ID, board_panel_id(), board_panel_raw(),
-                  orient, theme, lang,
+                  orient, DISPLAY_SKIN_IDS[g_config.skin], skin_list.c_str(), theme, lang,
                   (unsigned)g_config.brightness_pct,
                   SERIAL_FRAME_MAGIC,
                   (unsigned)SERIAL_FRAME_MAX_SIZE,
@@ -631,6 +655,8 @@ static bool parse_command(JsonDocument &doc) {
         handle_standby();
     } else if (strcmp(cmd, "set_theme") == 0) {
         handle_set_theme(doc);
+    } else if (strcmp(cmd, "set_skin") == 0) {
+        handle_set_skin(doc);
     } else if (strcmp(cmd, "set_language") == 0) {
         handle_set_language(doc);
     } else if (strcmp(cmd, "get_info") == 0) {

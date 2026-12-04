@@ -9,10 +9,14 @@
 
 uint16_t SCREEN_WIDTH = 320;
 uint16_t SCREEN_HEIGHT = 240;
-bool serial_is_plugin_view() { return false; }
-bool serial_is_clock_view() { return false; }
-bool serial_has_recent_data() { return true; }
-bool serial_has_recent_host_frame() { return true; }
+AppConfig g_config{};
+static bool clock_view = false;
+static bool standby = false;
+static bool plugin_view = false;
+bool serial_is_plugin_view() { return plugin_view; }
+bool serial_is_clock_view() { return clock_view; }
+bool serial_has_recent_data() { return !standby; }
+bool serial_has_recent_host_frame() { return !standby; }
 uint8_t serial_active_view() { return 0; }
 void serial_previous_view() {}
 void serial_next_view() {}
@@ -41,7 +45,16 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     lv_display_flush_ready(display);
 }
 int main(int argc, char **argv) {
-    if (argc != 6) return 2; // width height provider theme output.ppm
+    if (argc < 6) return 2; // width height example theme output.ppm [skin ...]
+    clock_view = strcmp(argv[3], "clock") == 0;
+    standby = strcmp(argv[3], "standby") == 0;
+    plugin_view = strcmp(argv[3], "plugin") == 0;
+    if (plugin_view) {
+        JsonDocument scene;
+        const char *error = nullptr;
+        if (deserializeJson(scene, R"({"background":1580575,"nodes":[{"type":"text","x":50,"y":50,"w":900,"h":150,"font":24,"color":16777215,"text":"Plugin"}]})")
+            || !plugin_scene_store(0, scene.as<JsonObject>(), &error)) return 1;
+    }
     SCREEN_WIDTH = atoi(argv[1]); SCREEN_HEIGHT = atoi(argv[2]);
     if (!((SCREEN_WIDTH == 320 && SCREEN_HEIGHT == 240) ||
           (SCREEN_WIDTH == 240 && SCREEN_HEIGHT == 320) ||
@@ -55,7 +68,8 @@ int main(int argc, char **argv) {
     lv_display_set_buffers(display, buffer.data(), nullptr, buffer.size() * 2, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     g_language = LANG_DE;
-    ui_apply_theme(atoi(argv[4])); ui_styles_init(); ui_dashboard_create();
+    g_config.theme = atoi(argv[4]);
+    ui_apply_theme(g_config.theme); ui_styles_init(); ui_dashboard_create();
     MonitorState state = {};
     const bool full_claude = strcmp(argv[3], "claude-full") == 0;
     state.provider = (strcmp(argv[3], "claude") == 0 || full_claude) ? PROVIDER_CLAUDE : PROVIDER_OPENAI;
@@ -70,6 +84,11 @@ int main(int argc, char **argv) {
     if (u.row_count == 1) {
         strcpy(u.row_title[0], "Weekly"); u.row_utilization[0] = .67f;
         u.row_reset_epoch[0] = u.seven_day_reset_epoch; u.row_window_minutes[0] = 10080;
+    } else {
+        strcpy(u.row_title[0], "Session"); strcpy(u.row_title[1], "Weekly");
+        u.row_utilization[0] = u.five_hour_utilization; u.row_utilization[1] = u.seven_day_utilization;
+        u.row_reset_epoch[0] = u.five_hour_reset_epoch; u.row_reset_epoch[1] = u.seven_day_reset_epoch;
+        u.row_window_minutes[0] = u.five_hour_window_minutes; u.row_window_minutes[1] = u.seven_day_window_minutes;
     }
     if (full_claude) {
         u.row_count = 3;
@@ -84,8 +103,24 @@ int main(int argc, char **argv) {
             u.row_reset_epoch[i] = time(nullptr) + resets[i];
         }
     }
+    if (strcmp(argv[3], "notice") == 0) {
+        u.valid = false;
+        u.notice_only = true;
+        u.row_count = 0;
+        strcpy(u.error, "Keine Nutzungsdaten verfügbar");
+    }
     ui_dashboard_update(state);
     lv_screen_load(ui_dashboard_get_screen());
+    // Exercise the same live switch as set_skin, including restoring the data
+    // already on screen before the companion sends its next usage frame.
+    for (int i = 6; i < argc; ++i) {
+        DisplaySkin skin;
+        if (!display_skin_parse(argv[i], skin)) return 2;
+        g_config.skin = skin;
+        ui_apply_theme(g_config.theme);
+        ui_dashboard_recreate();
+        lv_refr_now(display);
+    }
     // Complete bar animations before capturing the framebuffer.
     for (int i = 0; i < 40; ++i) { lv_tick_inc(33); lv_timer_handler(); }
     lv_refr_now(display);

@@ -209,12 +209,16 @@ impl Link {
 
     /// Kommando senden und auf die erste Nachricht des erwarteten Typs warten.
     pub fn command_with_response(&mut self, line: &str, expect_type: &str, timeout: Duration) -> Result<Option<DeviceMessage>, LinkError> {
+        self.command_matching(line, timeout, |msg| msg.type_name() == expect_type)
+    }
+
+    pub fn command_matching(&mut self, line: &str, timeout: Duration, matches: impl Fn(&DeviceMessage) -> bool) -> Result<Option<DeviceMessage>, LinkError> {
         self.drain();
         self.write_all(line.as_bytes())?;
         let deadline = Instant::now() + timeout;
         while let Some(text) = self.read_line(deadline) {
             if let Some(msg) = DeviceMessage::parse_line(&text) {
-                if msg.type_name() == expect_type {
+                if matches(&msg) {
                     return Ok(Some(msg));
                 }
                 self.remember(&text);
@@ -271,6 +275,30 @@ mod tests {
         assert_eq!(info.version, "2.18.1");
         let (seen, _master) = reader.join().unwrap();
         assert!(seen >= 3, "get_info wurde nur {seen}-mal gesendet");
+    }
+
+    #[test]
+    fn skin_switch_waits_for_matching_ack_and_keeps_touch_events() {
+        let (mut master, mut link) = pair();
+        let reader = std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(&mut master);
+            let mut request = String::new();
+            std::io::BufRead::read_line(&mut reader, &mut request).unwrap();
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&request).unwrap(),
+                serde_json::json!({"cmd":"set_skin","value":"office-98"}));
+            for line in [
+                r#"{"type":"ok","cmd":"set_theme","value":"dark"}"#,
+                r#"{"type":"view_state","views":["clock"],"mode":"manual","active":0,"interval":60}"#,
+                r#"{"type":"ok","cmd":"set_skin","value":"office-98"}"#,
+            ] { writeln!(master, "{line}").unwrap(); }
+            master
+        });
+        let reply = link.command_matching(&Command::set_skin("office-98"), Duration::from_secs(2),
+            |msg| matches!(msg, DeviceMessage::Ok { cmd, value } if cmd == "set_skin" && value == "office-98")
+        ).unwrap();
+        assert!(reply.is_some());
+        assert_eq!(link.take_view_events().len(), 1);
+        let _master = reader.join().unwrap();
     }
 
     #[test]

@@ -9,7 +9,7 @@ APP="$BUILD_DIR/AI Monitor.app"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 
-APP_VERSION="1.33.0"
+APP_VERSION="1.34.0"
 
 # Developer ID Signing (ab v1.13.0) — optional. Wenn die Identity nicht im
 # Keychain ist (z.B. CI-Runner ohne Cert-Import), fallen wir auf Ad-hoc-Sign
@@ -111,6 +111,7 @@ done
 
 # Info.plist + Resources
 cp Resources/Info.plist "$APP/Contents/"
+cp -R "$SCRIPT_DIR/../skin-previews" "$APP/Contents/Resources/"
 
 # -----------------------------------------------------------------------------
 # App-Icon (ab v1.23.0)

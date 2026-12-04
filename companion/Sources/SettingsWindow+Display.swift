@@ -27,11 +27,11 @@ extension SettingsWindowController {
 
         // Theme
         themePopup = NSPopUpButton()
-        themePopup.addItems(withTitles: [L("disp.tz.auto"), "Dark", "Light"])
+        themePopup.addItems(withTitles: [L("disp.tz.auto"), L("disp.theme.dark"), L("disp.theme.light")])
         themePopup.target = self
         themePopup.action = #selector(themeChosen)
         themePopup.toolTip = L("disp.theme.tooltip")
-        let themeRow = twoColumnRow("Theme", themePopup)
+        let themeRow = twoColumnRow(L("disp.theme.label"), themePopup)
 
         // Prozent-Logik (global für alle Provider)
         percentModePopup = NSPopUpButton()
@@ -108,6 +108,7 @@ extension SettingsWindowController {
         )
 
         let appearanceRows = NSStackView(views: [
+            buildSkinPicker(),
             orientRow,
             brightRow,
             themeRow,
@@ -610,6 +611,7 @@ extension SettingsWindowController {
         switch variant {
         case kDisplayVariantILI9341: return "ILI9341"
         case kDisplayVariantST7789: return "ST7789"
+        case kDisplayVariantST7701: return "ST7701"
         default: return "Variante unbekannt"
         }
     }
@@ -629,6 +631,66 @@ extension SettingsWindowController {
         update()
     }
 
+    private func buildSkinPicker() -> NSView {
+        let buttons = DisplaySkin.allCases.map { skin in
+            let button = NSButton(title: skin.title, target: self, action: #selector(skinChosen(_:)))
+            button.identifier = NSUserInterfaceItemIdentifier(skin.rawValue)
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .regularSquare
+            button.imagePosition = .imageAbove
+            button.imageScaling = .scaleProportionallyDown
+            button.font = .appFont(.callout, weight: .medium)
+            button.setAccessibilityLabel(skin.title)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 124),
+                button.heightAnchor.constraint(equalToConstant: 112)
+            ])
+            skinButtons[skin] = button
+            return button
+        }
+        let choices = NSStackView(views: buttons)
+        choices.spacing = 8
+        skinHint = NSTextField(labelWithString: "")
+        skinHint.font = .appFont(.callout)
+        skinHint.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [choices, skinHint])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        return twoColumnRow("Skin", stack)
+    }
+
+    private func updateSkinPicker() {
+        guard let monitor else { return }
+        let port = monitor.serialPort
+        let ready = port.isReadyForCommands
+        let profile = ready ? DeviceRegistry.shared.currentProfile() : nil
+        let layout = profile?.displayVariant == kDisplayVariantST7701 ? "square"
+            : profile?.orientation == "portrait" ? "portrait" : "landscape"
+        for (skin, button) in skinButtons {
+            if skinPreviewLayout != layout,
+               let url = Bundle.main.url(forResource: "\(skin.rawValue)-\(layout)", withExtension: "png",
+                                         subdirectory: "skin-previews"),
+               let image = NSImage(contentsOf: url) {
+                let ratio = min(110 / image.size.width, 78 / image.size.height)
+                image.size = NSSize(width: image.size.width * ratio, height: image.size.height * ratio)
+                button.image = image
+            }
+            button.isEnabled = ready && port.deviceSkins.contains(skin) && !monitor.applyingSkin
+            button.state = ready && (port.activeSkin ?? .classic) == skin ? .on : .off
+        }
+        skinPreviewLayout = layout
+        let message = !ready ? L("disp.skin.connect") : port.deviceSkins.isEmpty ? L("disp.skin.unsupported")
+            : monitor.skinChangeFailed ? L("disp.skin.failed") : ""
+        skinHint.stringValue = message
+        skinHint.isHidden = message.isEmpty
+    }
+
+    @objc private func skinChosen(_ sender: NSButton) {
+        guard let name = sender.identifier?.rawValue, let skin = DisplaySkin(rawValue: name) else { return }
+        monitor?.selectSkin(skin)
+    }
+
     /// Ab v1.14.2: Display-Controls (Theme/Ausrichtung/Sprache/Zeitzone/
     /// Helligkeit) sind nur aktiv, wenn ein Geraet mit AI-Monitor-FW
     /// verbunden ist. Bei `.foreignFirmware`/`.disconnected`/`.probing` werden
@@ -638,6 +700,7 @@ extension SettingsWindowController {
         let ready = (monitor?.serialPort.state == .connected)
         let controls: [NSControl?] = [themePopup, orientationPopup, languagePopup, timeZonePopup, brightnessSlider]
         controls.forEach { $0?.isEnabled = ready }
+        updateSkinPicker()
         brightnessValueLabel?.textColor = ready ? .secondaryLabelColor : .tertiaryLabelColor
     }
 
@@ -660,6 +723,7 @@ extension SettingsWindowController {
         let i = orientationPopup.indexOfSelectedItem
         Settings.shared.orientation = modes[max(0, min(i, modes.count - 1))]
         monitor?.sendOrientationToESP32()
+        updateSkinPicker()
     }
 
     /// Füllt das Zeitzonen-Popup mit „Automatisch (macOS)", der IANA-Kurzliste

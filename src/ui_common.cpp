@@ -466,6 +466,9 @@ lv_obj_t* ui_create_divider(lv_obj_t *parent, int16_t y_pos) {
 
     lv_obj_t *line = lv_line_create(parent);
     lv_line_set_points(line, pts, 2);
+    lv_obj_add_event_cb(line, [](lv_event_t *event) {
+        lv_free(lv_event_get_user_data(event));
+    }, LV_EVENT_DELETE, pts);
     lv_obj_set_style_line_color(line, UI_COLOR_DIVIDER, LV_PART_MAIN);
     lv_obj_set_style_line_width(line, 1, LV_PART_MAIN);
     lv_obj_set_pos(line, 0, y_pos);
@@ -485,4 +488,90 @@ void ui_screen_load_back(lv_obj_t *scr) {
 
 void ui_screen_load_fade(lv_obj_t *scr) {
     lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_FADE_IN, 300, 0, false);
+}
+
+// Anteil des Zeitfensters, der schon vergangen ist (0..1); -1 = unbekannt.
+float window_elapsed(time_t reset_epoch, uint32_t window_minutes) {
+    if (reset_epoch <= 0 || window_minutes == 0) return -1.0f;
+    const time_t now = time(nullptr);
+    if (now <= CLOCK_VALID_EPOCH) return -1.0f;
+    const float window_s = (float)window_minutes * 60.0f;
+    float left = (float)(reset_epoch - now);
+    if (left < 0.0f) left = 0.0f;
+    // Reset liegt weiter weg als das Fenster lang ist: lieber keine Marke.
+    if (left > window_s) return -1.0f;
+    return 1.0f - left / window_s;
+}
+
+// Zeigt der Host verbleibende Prozent, laeuft die Skala rueckwaerts: die
+// Marke steht dann beim Rest der Zeit, und der Verbrauch ist 1 - Anzeige.
+float pace_position(float elapsed, bool shows_remaining) {
+    if (elapsed < 0.0f) return -1.0f;
+    return shows_remaining ? 1.0f - elapsed : elapsed;
+}
+
+float used_fraction(float shown, bool shows_remaining) {
+    return shows_remaining ? 1.0f - shown : shown;
+}
+
+// Kachel "Prognose": haelt das Kontingent beim bisherigen Tempo bis zum
+// Reset, und wenn nicht, wann ist es leer? Hochgerechnet aus Verbrauch und
+// vergangener Zeit, wie die Tempo-Marke am Ring.
+UsageSummary usage_forecast(float used, float elapsed, uint32_t window_minutes) {
+    UsageSummary result = {};
+    auto &val = result.value;
+    auto &cap = result.caption;
+    result.color = UI_COLOR_TEXT;
+    if (used >= 1.0f) {
+        snprintf(val, sizeof(val), "%s", L(STR_EMPTY));
+        snprintf(cap, sizeof(cap), "%s", L(STR_LIMIT_REACHED));
+        result.color = UI_COLOR_BAR_ORANGE;
+    } else if (elapsed < 0.0f) {
+        snprintf(val, sizeof(val), "--");
+        cap[0] = '\0';
+    } else if (used <= elapsed) {
+        snprintf(val, sizeof(val), "%s", L(STR_LASTS));
+        snprintf(cap, sizeof(cap), "%s", L(STR_UNTIL_RESET));
+        result.color = UI_COLOR_SUCCESS;
+    } else if (elapsed < 0.02f) {
+        // Erste Minuten des Fensters: die Hochrechnung schwankt zu stark
+        snprintf(val, sizeof(val), "--");
+        snprintf(cap, sizeof(cap), "%s", L(STR_TOO_EARLY));
+    } else {
+        const float window_s = (float)window_minutes * 60.0f;
+        const float to_empty_s = (1.0f - used) * elapsed / used * window_s;
+        const time_t empty_at = time(nullptr) + (time_t)to_empty_s;
+        format_reset_compact(empty_at, val, sizeof(val));
+        char when[20];
+        format_reset_short(empty_at, when, sizeof(when));
+        snprintf(cap, sizeof(cap), L(STR_EMPTY_AT), when);
+        result.color = UI_COLOR_BAR_ORANGE;
+    }
+    return result;
+}
+
+// Kachel "Tagesbudget": wie viel vom Rest pro Tag verbraucht werden darf,
+// damit er bis zum Reset reicht. Unter einem Tag der ganze Rest.
+UsageSummary usage_daily_budget(float used, time_t reset_epoch) {
+    UsageSummary result = {};
+    auto &val = result.value;
+    auto &cap = result.caption;
+    result.color = UI_COLOR_TEXT;
+    const time_t now = time(nullptr);
+    if (reset_epoch <= 0 || now <= CLOCK_VALID_EPOCH) {
+        snprintf(val, sizeof(val), "--");
+        cap[0] = '\0';
+    } else {
+        float left = 1.0f - used;
+        if (left < 0.0f) left = 0.0f;
+        const float days = (float)(reset_epoch - now) / 86400.0f;
+        if (days >= 1.0f) {
+            snprintf(val, sizeof(val), "%d%%", (int)(left / days * 100.0f + 0.5f));
+            snprintf(cap, sizeof(cap), "%s", L(STR_PER_DAY));
+        } else {
+            snprintf(val, sizeof(val), "%d%%", (int)(left * 100.0f + 0.5f));
+            snprintf(cap, sizeof(cap), "%s", L(STR_LEFT_UNTIL_RESET));
+        }
+    }
+    return result;
 }

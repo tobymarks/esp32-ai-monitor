@@ -31,7 +31,7 @@ import Darwin
 // MARK: - Configuration
 // ============================================================
 
-let kAppVersion = "1.33.0"
+let kAppVersion = "1.34.0"
 let kSerialBaudRate: speed_t = 115200
 let kSerialScanInterval: TimeInterval = 3
 /// Legacy-Suite aus v1.x (<= 1.11.1). Wird ab v1.12.0 einmalig migriert und dann
@@ -80,20 +80,84 @@ let kPanelFixedBannerID = "panel-fixed"
 let kRequiredFirmwareVariants = [kDisplayVariantILI9341, kDisplayVariantST7789]
 
 /// Chip und Speicherlayout eines Firmware-Images ab 0x0.
-struct FirmwareChip {
+struct FirmwareChip: Equatable {
     /// Wert für `esptool --chip`.
     let esptoolName: String
+    let displayName: String
     /// `chip_id` im Image-Header (Byte 12–13): 0 = ESP32, 9 = ESP32-S3.
     let imageChipId: UInt16
     let bootloaderOffset: UInt64
     let maxImageBytes: Int
 }
-let kFirmwareChipESP32   = FirmwareChip(esptoolName: "esp32", imageChipId: 0, bootloaderOffset: 0x1000, maxImageBytes: 0x400000)
-let kFirmwareChipESP32S3 = FirmwareChip(esptoolName: "esp32s3", imageChipId: 9, bootloaderOffset: 0x0, maxImageBytes: 0x1000000)
+let kFirmwareChipESP32   = FirmwareChip(esptoolName: "esp32", displayName: "ESP32", imageChipId: 0, bootloaderOffset: 0x1000, maxImageBytes: 0x400000)
+let kFirmwareChipESP32S3 = FirmwareChip(esptoolName: "esp32s3", displayName: "ESP32-S3", imageChipId: 9, bootloaderOffset: 0x0, maxImageBytes: 0x1000000)
 
 func firmwareChip(for variant: String) -> FirmwareChip {
     variant == kDisplayVariantST7701 ? kFirmwareChipESP32S3 : kFirmwareChipESP32
 }
+
+enum FirmwareImageKind: Equatable {
+    case usb(FirmwareChip)
+    case ota(FirmwareChip)
+    case invalid
+    case unreadable
+}
+
+/// Prüft das Layout aus scripts/build_firmware.sh anhand der Datei, unabhängig
+/// von Dateiname und Boardauswahl. Der App-Header liegt im USB-Image an 0x10000.
+func inspectFirmwareImage(at url: URL) -> FirmwareImageKind {
+    do {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let length = try file.seekToEnd()
+        guard length >= 36, length <= UInt64(kFirmwareChipESP32S3.maxImageBytes) else { return .invalid }
+        try file.seek(toOffset: 0)
+        let count = Int(min(length, 0x10000 + 36))
+        guard let header = try file.read(upToCount: count), header.count == count else { return .invalid }
+
+        func chipID(at offset: Int) -> UInt16? {
+            guard header[offset] == 0xE9 else { return nil }
+            return UInt16(header[offset + 12]) | UInt16(header[offset + 13]) << 8
+        }
+
+        let chips = [kFirmwareChipESP32, kFirmwareChipESP32S3]
+        // esp_app_desc_t beginnt nach Image- und erstem Segmentheader mit 0xABCD5432.
+        if header[0x20..<0x24].elementsEqual([0x32, 0x54, 0xCD, 0xAB]),
+           let chip = chips.first(where: { $0.imageChipId == chipID(at: 0) }),
+           length <= UInt64(chip.maxImageBytes) {
+            return .ota(chip)
+        }
+        guard length >= 0x11000, header[0x8000..<0x8002].elementsEqual([0xAA, 0x50]),
+              let chip = chips.first(where: { $0.imageChipId == chipID(at: 0x10000) }),
+              length <= UInt64(chip.maxImageBytes),
+              chipID(at: Int(chip.bootloaderOffset)) == chip.imageChipId else { return .invalid }
+        return .usb(chip)
+    } catch {
+        return .unreadable
+    }
+}
+
+func localFirmwareImageError(_ image: FirmwareImageKind, at url: URL, variant: String?) -> String? {
+    switch image {
+    case .usb(let chip):
+        guard let variant, firmwareChip(for: variant) != chip else { return nil }
+        return L("flash.local.chipMismatch", chip.displayName, firmwareChip(for: variant).displayName)
+    case .ota(let chip):
+        if let variant, let asset = kFirmwareAssetByDisplay[variant] { return L("flash.local.ota", asset) }
+        let fileName = url.lastPathComponent.lowercased()
+        let matchingAsset = kFirmwareAssetByDisplay.first { panel, asset in
+            firmwareChip(for: panel) == chip && asset.replacingOccurrences(of: "ai-monitor", with: "firmware-ota") == fileName
+        }?.value
+        if let matchingAsset { return L("flash.local.ota", matchingAsset) }
+        if chip == kFirmwareChipESP32S3, let asset = kFirmwareAssetByDisplay[kDisplayVariantST7701] {
+            return L("flash.local.ota", asset)
+        }
+        return L("flash.local.otaCYD")
+    case .invalid: return L("flash.local.format")
+    case .unreadable: return L("flash.err.nofile")
+    }
+}
+
 /// Anzeigename einer Display-Variante fuer Dialoge.
 func displayVariantName(_ variant: String) -> String {
     switch variant {
@@ -280,6 +344,20 @@ struct DeviceLocation: Codable, Equatable {
     }
 }
 
+enum DisplaySkin: String, CaseIterable {
+    case classic
+    case neonCoast = "neon-coast"
+    case office98 = "office-98"
+
+    var title: String {
+        switch self {
+        case .classic: return "Classic"
+        case .neonCoast: return "Neon Coast"
+        case .office98: return "Office 98"
+        }
+    }
+}
+
 /// Per-Device-Settings. Jedes am USB verbundene ESP32 hat genau ein Profil,
 /// adressiert über die MAC-Adresse (ab FW v2.10.0 im `get_info`-Response).
 /// Geräte mit älterer Firmware werden unter `kLegacyDeviceMAC` geführt — beim
@@ -289,6 +367,8 @@ struct DeviceProfile: Codable {
     var friendlyName: String
     /// "system" | "dark" | "light" (analog `Settings.themeMode`)
     var theme: String
+    /// Optional so profiles saved before skins still decode as Classic.
+    var skin: String? = nil
     /// "portrait" | "landscape_left" | "landscape_right"
     var orientation: String
     /// "de" | "en"
@@ -1634,46 +1714,21 @@ class FirmwareManager {
     }
 
     func flashFirmware(port: String, variant: String, localPath: String? = nil, completion: @escaping (Bool, String) -> Void) {
-        guard let binPath = localPath ?? downloadedBinPath, FileManager.default.fileExists(atPath: binPath) else {
+        guard let binPath = localPath ?? downloadedBinPath else {
             completion(false, recordFlashFailure(L("flash.err.nofile"))); return
         }
-        guard let handle = FileHandle(forReadingAtPath: binPath) else {
-            let message = L("flash.err.nofile")
+        let url = URL(fileURLWithPath: binPath)
+        let image = inspectFirmwareImage(at: url)
+        if var message = localFirmwareImageError(image, at: url, variant: variant) {
+            if localPath == nil && image != .unreadable {
+                try? FileManager.default.removeItem(atPath: binPath)
+                downloadedBinPath = nil
+                message = L("flash.release.corrupt")
+            }
             recordFlashFailure(message)
             completion(false, message); return
         }
-        defer { try? handle.close() }
-        let rejectInvalidImage = {
-            let message: String
-            if localPath == nil {
-                try? FileManager.default.removeItem(atPath: binPath)
-                self.downloadedBinPath = nil
-                message = L("flash.release.corrupt")
-            } else {
-                message = L("flash.local.format")
-            }
-            self.recordFlashFailure(message)
-            completion(false, message)
-        }
-        // Layout aus scripts/build_firmware.sh: CYD mit 4 MB und Bootloader an
-        // 0x1000, S3 mit 16 MB und Bootloader an 0x0. Die Chip-Kennung im
-        // Header verhindert, dass ein Image auf dem falschen Board landet.
         let chip = firmwareChip(for: variant)
-        let length = ((try? FileManager.default.attributesOfItem(atPath: binPath))?[.size] as? NSNumber)?.intValue ?? 0
-        guard length >= 0x11000 && length <= chip.maxImageBytes else {
-            rejectInvalidImage(); return
-        }
-        handle.seek(toFileOffset: chip.bootloaderOffset)
-        let boot = handle.readData(ofLength: 14)
-        handle.seek(toFileOffset: 0x8000)
-        let partitions = handle.readData(ofLength: 2)
-        handle.seek(toFileOffset: 0x10000)
-        let app = handle.readData(ofLength: 1)
-        let bootChipId = boot.count == 14 ? UInt16(boot[12]) | UInt16(boot[13]) << 8 : UInt16.max
-        guard boot.first == 0xE9 && bootChipId == chip.imageChipId
-                && partitions == Data([0xAA, 0x50]) && app.first == 0xE9 else {
-            rejectInvalidImage(); return
-        }
         guard let tool = resolveEsptool() else {
             completion(false, recordFlashFailure(L("flash.err.notool"))); return
         }
@@ -1953,11 +2008,14 @@ class SerialPortManager {
     var deviceFirmwareVersion: String?
     var deviceSerialTransport: String?
     var deviceMaxFrameBytes: Int?
+    private(set) var deviceSkins: Set<DisplaySkin> = []
+    fileprivate(set) var activeSkin: DisplaySkin?
     var deviceSceneProtocol: Int?
     var deviceStandaloneProtocol: Int?
     /// Vom Geraet ausgelesener Display-Controller (`panel`, ab FW 2.23.0).
     /// Anders als `display` beschreibt er die Hardware, nicht die Firmware.
     var devicePanel: String?
+    private(set) var reportedDisplayVariant: String?
     private(set) var lastFrameReceipt: SerialFrameReceipt?
     private(set) var lastConfirmedFrameReceipt: SerialFrameReceipt?
 
@@ -2183,6 +2241,7 @@ class SerialPortManager {
                     self.deviceMaxFrameBytes = json["maxFrameBytes"] as? Int
                     self.deviceSceneProtocol = json["sceneProtocol"] as? Int
                     self.deviceStandaloneProtocol = json["standaloneProtocol"] as? Int
+                    self.readSkins(in: json)
                     self.devicePanel = Self.reportedPanel(in: json)
                     Settings.shared.installedFirmwareVersion = "v\(version)"
                     NSLog("[Serial] ESP32 firmware: v%@ (state=connected)", version)
@@ -2270,7 +2329,8 @@ class SerialPortManager {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 self.deviceMaxFrameBytes = json["maxFrameBytes"] as? Int
                 self.deviceSceneProtocol = json["sceneProtocol"] as? Int
-                    self.deviceStandaloneProtocol = json["standaloneProtocol"] as? Int
+                self.deviceStandaloneProtocol = json["standaloneProtocol"] as? Int
+                self.readSkins(in: json)
                 self.devicePanel = Self.reportedPanel(in: json)
                 Settings.shared.installedFirmwareVersion = "v\(version)"
                 let reportedMAC = (json["mac"] as? String)?
@@ -2292,6 +2352,11 @@ class SerialPortManager {
                 return
             }
         }
+    }
+
+    private func readSkins(in info: [String: Any]) {
+        deviceSkins = Set((info["skins"] as? [String] ?? []).compactMap(DisplaySkin.init(rawValue:)))
+        activeSkin = (info["skin"] as? String).flatMap(DisplaySkin.init(rawValue:))
     }
 
     /// `panel` aus get_info; „unknown" und leere Werte zaehlen als nicht erkannt.
@@ -2334,7 +2399,10 @@ class SerialPortManager {
         deviceMaxFrameBytes = nil
         deviceSceneProtocol = nil
         deviceStandaloneProtocol = nil
+        deviceSkins.removeAll()
+        activeSkin = nil
         devicePanel = nil
+        reportedDisplayVariant = nil
         lastDisconnectAt = Date()
         connectionGeneration &+= 1
         state = .disconnected
@@ -2359,6 +2427,7 @@ class SerialPortManager {
             guard let d = reportedDisplay, !d.isEmpty else { return nil }
             return kFirmwareAssetByDisplay.keys.contains(d) ? d : nil
         }()
+        reportedDisplayVariant = validDisplay
 
         if var existing = registry.profile(forMAC: mac) {
             // Profil bereits bekannt — Brightness + Display-Variante nachziehen
@@ -2393,6 +2462,9 @@ class SerialPortManager {
         if useLegacyTransfer, let legacy = registry.profile(forMAC: kLegacyDeviceMAC) {
             var moved = legacy
             moved.mac = mac
+            // A first launch can also create the anonymous legacy profile.
+            // Keep the new display's choice if that profile has no skin.
+            moved.skin = moved.skin ?? activeSkin?.rawValue
             if let br = reportedBrightness { moved.brightness = br }
             if let d = validDisplay { moved.displayVariant = d }
             moved.lastSeenAt = Date()
@@ -2422,6 +2494,7 @@ class SerialPortManager {
             lastSeenAt: Date(),
             firmwareVersion: reportedFirmwareVersion
         )
+        fresh.skin = activeSkin?.rawValue
         if let br = reportedBrightness { fresh.brightness = br }
         registry.save(fresh)
         registry.currentMAC = mac
@@ -2526,6 +2599,15 @@ class SerialPortManager {
         }
     }
 
+    /// Run on the serial send queue. The generation guard is checked under
+    /// the I/O lock so a queued selection cannot reach the next display.
+    func applySkin(_ skin: DisplaySkin, generation: Int) -> Bool {
+        let response = performJSONCommandSync(["cmd": "set_skin", "value": skin.rawValue],
+                                              acceptedTypes: ["ok", "error"], timeout: 1.5,
+                                              expectedGeneration: generation)
+        return response?["type"] as? String == "ok"
+    }
+
     private func performJSONCommandSync(_ payload: [String: Any],
                                         acceptedTypes: Set<String>,
                                         timeout: TimeInterval,
@@ -2536,7 +2618,7 @@ class SerialPortManager {
         guard fileDescriptor >= 0 else { return nil }
         if let expectedGeneration {
             guard connectionGeneration == expectedGeneration, isReadyForCommands,
-                  deviceStandaloneProtocol == 1, !portLost else { return nil }
+                  (!framed || deviceStandaloneProtocol == 1), !portLost else { return nil }
         }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               var jsonString = String(data: data, encoding: .utf8) else {
@@ -2561,6 +2643,10 @@ class SerialPortManager {
                   let type = json["type"] as? String,
                   acceptedTypes.contains(type) else {
                 continue
+            }
+            if payload["cmd"] as? String == "set_skin" {
+                guard json["cmd"] as? String == "set_skin" else { continue }
+                if type == "ok", json["value"] as? String != payload["value"] as? String { continue }
             }
             if framed && type == "standalone_ack" {
                 guard json["command"] as? String == payload["cmd"] as? String else { continue }
@@ -2733,6 +2819,10 @@ class UsageMonitor {
     let codexBar: CodexBarSource
     var lastUpdateDate: Date?
     var onUpdate: (() -> Void)?
+    private var skinRequestGeneration: Int?
+    private(set) var skinChangeFailed = false
+    var applyingSkin: Bool { skinRequestGeneration == serialPort.connectionGeneration }
+
     // Serielle Queue fuer den blockierenden Usage-Frame-Versand. Der Envelope
     // wird auf dem Main-Thread gebaut (liest Settings/CodexBar gefahrlos),
     // nur der bis zu ~0.8 s blockierende send+ACK-Zyklus laeuft hier — so
@@ -3097,6 +3187,11 @@ class UsageMonitor {
             // anderswo verwendet wurde, sofort auf das hier hinterlegte
             // Profil springt. Die einzelnen set_*-Pushes triggern intern
             // sendLastUsageSnapshotIfAvailable — kein Verlust des Dashboards.
+            self.skinChangeFailed = false
+            let storedSkin = DeviceRegistry.shared.currentProfile()?.skin ?? DisplaySkin.classic.rawValue
+            if let skin = DisplaySkin(rawValue: storedSkin), skin != self.serialPort.activeSkin {
+                self.selectSkin(skin)
+            }
             self.sendThemeToESP32()
             self.sendLanguageToESP32()
             self.sendOrientationToESP32()
@@ -3295,6 +3390,30 @@ class UsageMonitor {
     }
 
     // ---- Sende-Funktionen ----
+
+    func selectSkin(_ skin: DisplaySkin) {
+        guard serialPort.isReadyForCommands, serialPort.deviceSkins.contains(skin),
+              !applyingSkin, let mac = DeviceRegistry.shared.currentMAC else { return }
+        let generation = serialPort.connectionGeneration
+        skinRequestGeneration = generation
+        skinChangeFailed = false
+        onUpdate?()
+        serialSendQueue.async { [weak self] in
+            guard let self else { return }
+            let success = self.serialPort.applySkin(skin, generation: generation)
+            DispatchQueue.main.async {
+                guard self.serialPort.connectionGeneration == generation,
+                      DeviceRegistry.shared.currentMAC == mac else { return }
+                self.skinRequestGeneration = nil
+                self.skinChangeFailed = !success
+                if success {
+                    self.serialPort.activeSkin = skin
+                    DeviceRegistry.shared.updateCurrent { $0.skin = skin.rawValue }
+                }
+                self.onUpdate?()
+            }
+        }
+    }
 
     func sendThemeToESP32() {
         guard serialPort.isReadyForCommands else { return }
@@ -4444,10 +4563,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func chooseLocalFirmware() {
-        guard monitor.serialPort.connectedPort != nil else {
+        let serial = monitor.serialPort
+        guard let port = serial.connectedPort else {
             alert(title: L("esp32.none.title"), info: L("esp32.none.info"), style: .warning)
             return
         }
+        let generation = serial.connectionGeneration
         let panel = NSOpenPanel()
         if let binType = UTType(filenameExtension: "bin") {
             panel.allowedContentTypes = [binType]
@@ -4455,26 +4576,71 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.canChooseDirectories = false
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url, url.pathExtension.lowercased() == "bin" else { return }
-            let fw = FirmwareManager.shared
-            guard !fw.isFlashing && !fw.isDownloading else { return }
-            guard let port = self?.monitor.serialPort.connectedPort else {
-                self?.alert(title: L("esp32.none.title"), info: L("esp32.none.info"), style: .warning)
-                return
+            self?.confirmLocalFirmware(url, port: port, generation: generation)
+        }
+    }
+
+    private func localFlashTargetIsReady(port: String, generation: Int) -> Bool {
+        let fw = FirmwareManager.shared
+        guard !fw.isFlashing && !fw.isDownloading && !fw.isDetectingChip else { return false }
+        guard monitor.serialPort.connectedPort == port, monitor.serialPort.connectionGeneration == generation else {
+            alert(title: L("flash.local.deviceChanged"), info: L("flash.local.retry"), style: .warning)
+            return false
+        }
+        return true
+    }
+
+    private func confirmLocalFirmware(_ url: URL, port: String, generation: Int) {
+        guard localFlashTargetIsReady(port: port, generation: generation) else { return }
+        let serial = monitor.serialPort
+        let image = inspectFirmwareImage(at: url)
+        let panel = serial.devicePanel.flatMap { kFirmwareAssetByDisplay[$0] == nil ? nil : $0 }
+        let board = panel ?? serial.reportedDisplayVariant
+        if let message = localFirmwareImageError(image, at: url, variant: board) {
+            alert(title: L("flash.local.choose"), info: message, style: .warning)
+            return
+        }
+        guard case .usb(let chip) = image else { return }
+        let namedVariant = kFirmwareAssetByDisplay.first { $0.value == url.lastPathComponent.lowercased() }?.key
+        if let namedVariant, firmwareChip(for: namedVariant) != chip {
+            alert(title: L("flash.local.choose"), info: L("flash.local.nameMismatch", url.lastPathComponent, chip.displayName), style: .warning)
+            return
+        }
+        if let panel, let namedVariant, panel != namedVariant, let expectedFile = kFirmwareAssetByDisplay[panel] {
+            alert(title: L("flash.local.choose"), info: L("flash.local.panelMismatch", panel.uppercased(), expectedFile), style: .warning)
+            return
+        }
+        guard FirmwareManager.shared.resolveEsptool() != nil else {
+            alert(title: L("flash.err.notool"), info: L("flash.err.toolstart.detail"), style: .warning)
+            return
+        }
+        let start = { [weak self] (variant: String) in
+            guard let self, self.localFlashTargetIsReady(port: port, generation: generation) else { return }
+            self.performLocalFlash(port: port, variant: variant, path: url.path)
+        }
+        let shortPort = (port as NSString).lastPathComponent
+        let profile = serial.isReadyForCommands ? DeviceRegistry.shared.currentProfile() : nil
+        let target = profile.map { "\($0.friendlyName) (\(shortPort))" } ?? shortPort
+        if let fileVariant = chip == kFirmwareChipESP32S3 ? kDisplayVariantST7701 : namedVariant {
+            let confirmation = NSAlert()
+            confirmation.messageText = L("flash.local.confirm")
+            confirmation.informativeText = L("flash.local.target", url.lastPathComponent, displayVariantName(fileVariant), target)
+                + "\n\n" + L("flash.hint.reset")
+            confirmation.addButton(withTitle: L("flashdlg.start"))
+            confirmation.addButton(withTitle: L("common.cancel"))
+            present(confirmation) { response in
+                if response == .alertFirstButtonReturn { start(fileVariant) }
             }
-            let variant = DeviceRegistry.shared.currentProfile()?.displayVariant ?? kDisplayVariantDefault
-            let info = "ESP32 \((port as NSString).lastPathComponent) — \(url.lastPathComponent)"
+        } else {
+            // Both CYD panels use the same chip. A custom filename does not identify the panel.
+            let info = "\(url.lastPathComponent) — \(target)"
             FlashDialogController.presentModal(info: info,
-                                               defaultVariant: variant,
-                                               preflightItems: [L("flash.local.format"), L("flash.hint.cable")],
+                                               defaultVariant: board ?? kDisplayVariantDefault,
+                                               preflightItems: [L("flash.local.cyd"), L("flash.hint.cable")],
                                                warning: L("flash.hint.reset"),
-                                               canStart: fw.resolveEsptool() != nil,
-                                               s3Available: true) { [weak self] chosenVariant in
-                guard let chosenVariant = chosenVariant else { return }
-                guard let currentPort = self?.monitor.serialPort.connectedPort else {
-                    self?.alert(title: L("esp32.none.title"), info: L("esp32.none.info"), style: .warning)
-                    return
-                }
-                self?.performLocalFlash(port: currentPort, variant: chosenVariant, path: url.path)
+                                               canStart: true, s3Available: true,
+                                               detectedChip: kFirmwareChipESP32) { chosenVariant in
+                if let chosenVariant { start(chosenVariant) }
             }
         }
     }

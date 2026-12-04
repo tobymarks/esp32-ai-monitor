@@ -444,6 +444,16 @@ pub async fn search_places(query: String, language: String) -> Result<Vec<plugin
         .map_err(|_| "search worker failed".to_string())?
 }
 
+#[tauri::command]
+pub async fn set_skin(app: AppHandle, mac: String, skin: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (reply, result) = mpsc::channel();
+        app.state::<AppState>().serial.send(Job::SetSkin { mac, skin, reply })
+            .map_err(|_| "disp.skin.deviceChanged")?;
+        result.recv().map_err(|_| "disp.skin.deviceChanged")?
+    }).await.map_err(|_| "disp.skin.deviceChanged")?
+}
+
 /// Theme, Orientierung und Sprache eines Profils setzen. Ist das Gerät
 /// verbunden, gehen nur die geänderten `set_*`-Kommandos raus.
 #[tauri::command]

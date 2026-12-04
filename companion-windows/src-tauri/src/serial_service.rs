@@ -61,6 +61,7 @@ const LATE_INFO_SLICE: Duration = Duration::from_millis(200);
 #[derive(Debug)]
 pub enum Job {
     SetManualPort(Option<String>),
+    SetSkin { mac: String, skin: String, reply: Sender<Result<(), String>> },
     Standalone { mac: String, action: String, id: Option<String>, expected_sha256: Option<String>, reply: Sender<Result<Value, String>> },
     /// Datenframe über den Debounce anfordern (neue Daten, Provider, Einstellungen).
     Resend,
@@ -639,7 +640,15 @@ impl Service {
         updates::emit_status(&self.app);
         flash::after_connect(&self.app, &connected_info);
 
-        // Spec 6.1: vier set_*-Kommandos ohne Antwortauswertung, dann ein Frame.
+        // Nur vom Gerät angebotene Skins wiederherstellen.
+        if connected_info.skins.contains(&profile.skin)
+            && connected_info.skin.as_deref() != Some(&profile.skin)
+        {
+            if let Err(error) = self.set_skin(&profile.mac, &profile.skin) {
+                self.log_event(format!("Skin {}: {error}", profile.skin));
+                if self.link.is_none() { return; }
+            }
+        }
         let theme = profile.theme.resolve(system_is_dark());
         let commands = [
             Command::set_theme(theme),
@@ -657,6 +666,40 @@ impl Service {
         self.heartbeat_due = Some(Instant::now() + HEARTBEAT_INTERVAL);
         self.schedule_send();
         self.publish();
+    }
+
+    fn set_skin(&mut self, mac: &str, skin: &str) -> Result<(), String> {
+        let LinkState::Connected(info) = &self.state else { return Err("disp.skin.deviceChanged".into()); };
+        if info.mac != mac { return Err("disp.skin.deviceChanged".into()); }
+        if !info.skins.iter().any(|id| id == skin) { return Err("disp.skin.unsupported".into()); }
+        if info.skin.as_deref() != Some(skin) {
+            let link = self.link.as_mut().ok_or("disp.skin.deviceChanged")?;
+            let response = link.command_matching(&Command::set_skin(skin),
+                aimonitor_core::protocol::COMMAND_TIMEOUT, |msg| {
+                    matches!(msg, DeviceMessage::Ok { cmd, value } if cmd == "set_skin" && value.as_str() == Some(skin))
+                });
+            match response {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    if let LinkState::Connected(info) = &mut self.state { info.skin = None; }
+                    return Err("disp.skin.unconfirmed".into());
+                }
+                Err(error) => {
+                    self.disconnect(&format!("Skin: {error}"));
+                    return Err("disp.skin.deviceChanged".into());
+                }
+            }
+            if let LinkState::Connected(info) = &mut self.state { info.skin = Some(skin.into()); }
+        }
+        let state = self.app.state::<AppState>();
+        let mut registry = state.registry.lock().unwrap();
+        let profile = registry.profile_mut(mac).ok_or("disp.profile.none")?;
+        if profile.skin != skin {
+            profile.skin = skin.into();
+            self.profile = Some(profile.clone());
+            registry::save(&self.app, &registry);
+        }
+        Ok(())
     }
 
     /// Kommando schreiben; Schreibfehler trennen die Verbindung. Gibt `false`
@@ -1130,6 +1173,11 @@ impl Service {
         match job {
             Job::Standalone { mac, action, id, expected_sha256, reply } => {
                 let result = self.standalone_action(&mac, &action, id.as_deref(), expected_sha256.as_deref());
+                let _ = reply.send(result);
+            }
+            Job::SetSkin { mac, skin, reply } => {
+                let result = self.set_skin(&mac, &skin);
+                self.publish();
                 let _ = reply.send(result);
             }
             Job::Wifi { action, reply } => {

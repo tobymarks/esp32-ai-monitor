@@ -170,6 +170,7 @@ export function onSettingsOpened(handler: () => void): Promise<UnlistenFn> {
 export type ConnectionState = "disconnected" | "probing" | "connected" | "foreignFirmware";
 export type Orientation = "portrait" | "landscape_left" | "landscape_right";
 export type ThemeSetting = "system" | "dark" | "light";
+export type DisplaySkin = "classic" | "neon-coast" | "office-98";
 export type DisplayLanguage = "de" | "en";
 export type DisplayVariant = "ili9341" | "st7789" | "st7701";
 
@@ -183,6 +184,8 @@ export interface DeviceInfo {
   panelId: string | null;
   orientation: Orientation | null;
   theme: "dark" | "light" | null;
+  skin: string | null;
+  skins: string[];
   language: DisplayLanguage | null;
   brightness: number | null;
   serialTransport: string | null;
@@ -211,6 +214,7 @@ export interface DeviceProfile {
   mac: string;
   friendlyName: string;
   theme: ThemeSetting;
+  skin: string;
   orientation: Orientation;
   language: DisplayLanguage;
   brightness: number;
@@ -272,6 +276,7 @@ export const getDevices = () => invoke<DeviceProfile[]>("get_devices");
 export const renameDevice = (mac: string, name: string) => invoke<DeviceProfile>("rename_device", { mac, name });
 export const updateProfile = (mac: string, theme: ThemeSetting, orientation: Orientation, language: DisplayLanguage) =>
   invoke<DeviceProfile>("update_profile", { mac, theme, orientation, language });
+export const setSkin = (mac: string, skin: DisplaySkin) => invoke<void>("set_skin", { mac, skin });
 export const setDeviceLocation = (mac: string, location: DeviceLocation | null) =>
   invoke<DeviceProfile>("set_device_location", { mac, location });
 export const searchPlaces = (query: string, language: string) => invoke<Place[]>("search_places", { query, language });

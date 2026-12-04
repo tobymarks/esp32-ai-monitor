@@ -50,6 +50,9 @@ den Port allein und arbeitet die Abläufe aus `docs/serial-protocol.md`
 Fremd-Firmware nach 5 s ohne Antwort (8 s Fenster für eine späte `info`),
 nach dem Connect `set_theme`, `set_language`, `set_orientation`,
 `set_brightness` aus dem Geräteprofil und ein gebündelter Datenframe.
+Meldet das Display unterstützte Skins in `get_info.skins`, stellt die App
+bei Bedarf den Skin des Profils über `set_skin` wieder her. Eine neue
+Skin-Auswahl im Display-Tab wird nach Bestätigung durch das Gerät gespeichert.
 Datenframes gehen bei jedem neuen Snapshot, Provider-, Einstellungs- und
 Profilwechsel über einen 120-ms-Debounce, dazu ein Heartbeat alle 60 s.
 Drei unbestätigte Frames in Folge lösen einen Reconnect aus (Abkühlung 60 s).
@@ -71,6 +74,7 @@ Commands fürs Frontend (`src-tauri/src/commands.rs`):
 | `get_devices` | Alle Geräteprofile |
 | `rename_device(mac, name)` | Umbenennen; Fehler als Schlüssel `disp.name.err.*` |
 | `update_profile(mac, theme, orientation, language)` | Profil setzen, geänderte `set_*` ans Gerät |
+| `set_skin(mac, skin)` | Skin für das verbundene Gerät auswählen |
 | `set_brightness(value, persist)` | 5..100; `persist:false` als Vorschau beim Ziehen |
 | `get_timezones`, `set_timezone(timezone)` | `auto` oder IANA-Name, mit aktuellem Offset |
 | `send_diagnostic_frame` | Testframe, nach 20 s wieder der echte Snapshot |

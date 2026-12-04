@@ -225,6 +225,9 @@ pub struct DeviceInfo {
     pub panel_id: Option<String>,
     pub orientation: Option<Orientation>,
     pub theme: Option<Theme>,
+    pub skin: Option<String>,
+    #[serde(default)]
+    pub skins: Vec<String>,
     pub language: Option<Language>,
     pub brightness: Option<i64>,
     /// Kleingeschrieben und getrimmt, z. B. `aim1`.
@@ -277,6 +280,9 @@ impl DeviceInfo {
                 .get("theme")
                 .and_then(Value::as_str)
                 .and_then(Theme::parse),
+            skin: v.get("skin").and_then(Value::as_str).map(str::to_owned),
+            skins: v.get("skins").and_then(Value::as_array).into_iter().flatten()
+                .filter_map(Value::as_str).map(str::to_owned).collect(),
             language: v
                 .get("language")
                 .and_then(Value::as_str)
@@ -470,6 +476,10 @@ impl Command {
 
     pub fn set_theme(theme: Theme) -> String {
         Self::line(serde_json::json!({"cmd": "set_theme", "value": theme.wire()}))
+    }
+
+    pub fn set_skin(skin: &str) -> String {
+        Self::line(serde_json::json!({"cmd": "set_skin", "value": skin}))
     }
 
     pub fn set_language(language: Language) -> String {

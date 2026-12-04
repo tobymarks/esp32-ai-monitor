@@ -30,8 +30,11 @@ final class Harness {
     var deviceFirmwareVersion: String? = "test"
     var deviceSerialTransport: String? = "aim1"
     var deviceMaxFrameBytes: Int? = 4095
+    var deviceSkins: Set<String> = []
+    var activeSkin: String? = nil
     var deviceSceneProtocol: Int? = 2
     var devicePanel: String? = "test"
+    var reportedDisplayVariant: String? = "st7701"
     var connectedPort: String? = "mock-A"
     var busyPort: String?
     var lastDisconnectAt: Date?
@@ -83,6 +86,7 @@ for action in ["setup", "remove", "enable"] {
     precondition(h.reachedRequest.wait(timeout: .now()+2) == .success, "request never queued")
     // The production request passed its outer guard but has not acquired ioLock.
     h.disconnect()
+    check(h.reportedDisplayVariant == nil, "disconnect retained the previous display variant")
     h.simulateNewDevice()
     h.permission.signal()
     precondition(h.requestFinished.wait(timeout: .now()+2) == .success, "queued request stuck")

@@ -32,6 +32,7 @@
  */
 
 import Foundation
+import Darwin
 
 enum CodexBarProvider: String, CaseIterable {
     case claude
@@ -327,9 +328,10 @@ final class CodexBarSource {
     /// Stale-Schwelle — aelter als das heisst: nichts Neues mehr senden.
     static let kStaleThresholdSeconds: TimeInterval = 15 * 60
 
-    /// Timeout je CLI-Aufruf. Codex braucht regulaer ~3,5 s; 30 s ist grosszuegig
-    /// genug fuer einen langsamen Netzwerkpfad und faengt Haenger trotzdem ab.
-    static let kCLITimeout: TimeInterval = 30
+    /// Claude can take over 40 seconds to return valid quotas through CodexBar.
+    static func cliTimeout(for provider: String) -> TimeInterval {
+        provider == CodexBarProvider.claude.rawValue ? 90 : 30
+    }
 
     /// Suchpfade fuer das Binary.
     ///
@@ -359,7 +361,7 @@ final class CodexBarSource {
 
     private var pollTimer: Timer?
     private let runQueue = DispatchQueue(label: "de.aimonitor.codexbar-cli")
-    private var isRunning = false
+    private var activeFetch: Progress?
 
     /// Waehrend eines laufenden Abrufs kam eine neue Anforderung (Provider-
     /// Wechsel oder Poll). Ohne dieses Merkmal ging sie verloren: `loadOnce()`
@@ -374,13 +376,13 @@ final class CodexBarSource {
 
     /// `true`, solange fuer den aktiven Provider noch nie Daten vorlagen und ein
     /// Abruf laeuft — dann zeigt das Display den Lade-Hinweis statt fremder Werte.
-    var isLoadingWithoutData: Bool { isRunning && lastEntry == nil }
+    var isLoadingWithoutData: Bool { isFetching && lastEntry == nil }
 
     /// `true`, solange ein Abruf laeuft. Geht als `fetching` mit ins Envelope:
     /// das Display zeigt dann ein Refresh-Symbol im Kopf. Wichtig bei mehreren
     /// Geraeten — nach einem Wechsel sind die angezeigten Werte womoeglich vom
     /// vorherigen Abruf, und der Nutzer soll sehen, dass gerade nachgeladen wird.
-    var isFetching: Bool { isRunning }
+    var isFetching: Bool { activeFetch != nil }
 
     deinit { stop() }
 
@@ -401,11 +403,19 @@ final class CodexBarSource {
     func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
+        cancelFetch()
+    }
+
+    private func cancelFetch() {
+        activeFetch?.cancel()
+        activeFetch = nil
+        pendingReload = false
     }
 
     func setProvider(_ newProvider: String) {
         let norm = Self.normalizeProvider(newProvider)
         if norm == provider { return }
+        cancelFetch()
         provider = norm
         NSLog("[CodexBar] Provider switched to '%@'", norm)
 
@@ -466,7 +476,7 @@ final class CodexBarSource {
         // Ueberlappende Laeufe vermeiden: ein Codex-Abruf kann mehrere Sekunden
         // dauern, der Timer darf nicht danebenschiessen. Die Anforderung wird
         // aber gemerkt und direkt nach dem laufenden Abruf nachgeholt.
-        guard !isRunning else {
+        guard !isFetching else {
             pendingReload = true
             return status
         }
@@ -476,7 +486,8 @@ final class CodexBarSource {
             return status
         }
 
-        isRunning = true
+        let request = Progress(totalUnitCount: 1)
+        activeFetch = request
         pendingReload = false
         let requestedProvider = provider
         lastLoadedAt = Date()
@@ -485,23 +496,14 @@ final class CodexBarSource {
         notify()
 
         runQueue.async { [weak self] in
-            guard let self = self else { return }
-            let outcome = Self.runCLI(path: cliPath, provider: requestedProvider)
-
-            DispatchQueue.main.async {
-                self.isRunning = false
-
-                // Provider koennte waehrend des Laufs gewechselt haben — das
-                // Ergebnis gehoert dann zum falschen Provider.
-                let providerChanged = (requestedProvider != self.provider)
-                if !providerChanged {
-                    self.handle(outcome: outcome)
-                }
-
-                // Verworfenes Ergebnis oder waehrenddessen angeforderter Abruf:
-                // sofort nachholen. Fehlte das, blieb die Anzeige bis zum
-                // naechsten Poll (3 min) auf „Lade Provider ..." stehen.
-                if providerChanged || self.pendingReload {
+            guard !request.isCancelled else { return }
+            let outcome = Self.runCLI(path: cliPath, provider: requestedProvider,
+                                      timeout: Self.cliTimeout(for: requestedProvider), request: request)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.activeFetch === request else { return }
+                self.activeFetch = nil
+                self.handle(outcome: outcome)
+                if self.pendingReload {
                     self.pendingReload = false
                     self.loadOnce()
                 }
@@ -521,7 +523,7 @@ final class CodexBarSource {
     /// Weg bis aufs Display fuer Provider pruefen, fuer die kein Konto vorliegt.
     static let fixtureDirEnv = "AIMONITOR_CODEXBAR_FIXTURE_DIR"
 
-    private static func runCLI(path: String, provider: String) -> CLIOutcome {
+    private static func runCLI(path: String, provider: String, timeout: TimeInterval, request: Progress) -> CLIOutcome {
         // Nur Provider mit vorhandener Datei werden ersetzt — die uebrigen
         // laufen weiter ueber das echte CLI, so laesst sich ein Mix aus echten
         // und simulierten Providern durchspielen.
@@ -538,6 +540,7 @@ final class CodexBarSource {
         process.arguments = ["usage", "--provider", provider, "--json"]
         let stdout = Pipe()
         let stderr = Pipe()
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
         process.standardError = stderr
 
@@ -547,16 +550,44 @@ final class CodexBarSource {
             return .failure(.cliFailed("Start fehlgeschlagen: \(error.localizedDescription)"))
         }
 
-        // Watchdog: nach kCLITimeout hart beenden, sonst haengt der Timer-Zyklus.
-        let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + kCLITimeout, execute: watchdog)
-
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        watchdog.cancel()
-
-        return decodeCLIOutput(data, errData: errData, exitStatus: process.terminationStatus)
+        // Drain both streams as they become readable. A helper spawned by CodexBar can
+        // inherit a pipe and keep it open after the CLI exits. Waiting for EOF there
+        // would defeat the timeout and block the next provider on this queue.
+        let deadline = DispatchTime.now() + timeout
+        let pid = process.processIdentifier
+        var fds = [stdout, stderr].map {
+            pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        }
+        var output = [Data(), Data()]
+        var buffer = [UInt8](repeating: 0, count: 16384)
+        while true {
+            let running = process.isRunning
+            if request.isCancelled || DispatchTime.now() >= deadline {
+                // Foundation normally starts the CLI in its own process group. Only
+                // signal the group while its leader is this live child.
+                if running {
+                    let target = getpgid(pid) == pid ? -pid : pid
+                    Darwin.kill(target, SIGKILL)
+                }
+                return .failure(.cliFailed(L("codex.cli.timeout", Int(timeout))))
+            }
+            let ready = poll(&fds, nfds_t(fds.count), running ? 100 : 0)
+            if ready < 0 && errno == EINTR { continue }
+            if ready < 0 {
+                if running { process.terminate() }
+                return .failure(.cliFailed(String(cString: strerror(errno))))
+            }
+            if !running && ready == 0 { break }
+            for index in fds.indices where fds[index].revents != 0 {
+                let count = Darwin.read(fds[index].fd, &buffer, buffer.count)
+                if count > 0 {
+                    output[index].append(contentsOf: buffer.prefix(count))
+                } else if count == 0 || errno != EINTR {
+                    fds[index].fd = -1
+                }
+            }
+        }
+        return decodeCLIOutput(output[0], errData: output[1], exitStatus: process.terminationStatus)
     }
 
     private static func decodeCLIOutput(_ data: Data, errData: Data, exitStatus: Int32) -> CLIOutcome {

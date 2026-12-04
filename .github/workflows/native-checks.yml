@@ -87,8 +87,12 @@ jobs:
           python-version: '3.11'
       - name: Parse Swift sources and test the display window editor state
         run: bash scripts/test_mac_view_editor.sh
+      - name: Check CodexBar timeouts and process output handling
+        run: python3 tests/macos_codexbar_runner.py
       - name: Test standalone commands across device reconnects
         run: python3 tests/standalone_mac_connection.py
+      - name: Check USB and OTA firmware image detection
+        run: python3 tests/macos_firmware_image.py
       - name: Install native firmware dependencies
         run: |
           pip install platformio
@@ -111,7 +115,9 @@ jobs:
         env:
           AIMONITOR_SITE_BUILD_DIR: ${{ runner.temp }}/site-render
           AIMONITOR_SITE_OUTPUT_DIR: ${{ runner.temp }}/site-screens
-        run: bash scripts/render_site_screens.sh
+        run: |
+          bash scripts/render_site_screens.sh
+          python3 tests/display_skin_render.py "$AIMONITOR_SITE_BUILD_DIR/render"
 
   companion-ui:
     runs-on: ubuntu-latest
